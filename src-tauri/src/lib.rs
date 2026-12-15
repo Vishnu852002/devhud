@@ -71,7 +71,7 @@ pub fn run() {
                     });
                     let x = (screen_size.width as i32 - win_size.width as i32) / 2;
                     let _ = window.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition { x, y: 6 },
+                        tauri::PhysicalPosition { x, y: 0 },
                     ));
                 }
             }
