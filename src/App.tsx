@@ -76,6 +76,8 @@ function SettingsView() {
   const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
   const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
   const [copied, setCopied] = useState(false);
+  const [hookStatus, setHookStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
+  const [hookError, setHookError] = useState<string | null>(null);
 
   const updateToggle = (key: string, setter: (v: boolean) => void, value: boolean) => {
     setter(value);
@@ -90,6 +92,18 @@ function SettingsView() {
     await navigator.clipboard.writeText(AGENT_SETUP_PROMPT);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
+  };
+
+  const connectClaude = async () => {
+    setHookStatus("connecting");
+    setHookError(null);
+    try {
+      await invoke("install_claude_hook");
+      setHookStatus("connected");
+    } catch (err) {
+      setHookStatus("error");
+      setHookError(err instanceof Error ? err.message : String(err || "Failed to install hook"));
+    }
   };
 
   return (
@@ -140,11 +154,29 @@ function SettingsView() {
       <div className="settings-card prompt-card">
         <div className="prompt-top">
           <strong>Auto-Connect Any Agent</strong>
-          <button className="copy-btn" onClick={copyPrompt}>
-            {copied ? <Check size={13} /> : <Copy size={13} />}
-            {copied ? "Copied" : "Copy Setup Prompt"}
-          </button>
+          <div className="prompt-actions">
+            <button
+              className={`connect-btn ${hookStatus === "connected" ? "is-connected" : hookStatus === "error" ? "is-error" : ""}`}
+              onClick={connectClaude}
+              disabled={hookStatus === "connecting"}
+            >
+              {hookStatus === "connected"
+                ? "Connected ✓"
+                : hookStatus === "connecting"
+                ? "Connecting..."
+                : hookStatus === "error"
+                ? "Retry Connect"
+                : "1-Click Connect Claude Code"}
+            </button>
+            <button className="copy-btn" onClick={copyPrompt}>
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? "Copied" : "Copy Setup Prompt"}
+            </button>
+          </div>
         </div>
+        {hookStatus === "error" && hookError && (
+          <p className="hook-error">{hookError}</p>
+        )}
         <p className="prompt-desc">
           Paste this into OpenBot, Claude Code, Codex, or OpenCode—the agent will wire itself up to devhud.
         </p>
