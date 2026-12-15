@@ -311,3 +311,97 @@ body,
 .copy-btn:hover {
   background: #1d4ed8;
 }
+
+.notch-timer {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.55);
+  margin-left: 2px;
+}
+
+.island-notch {
+  position: relative;
+  overflow: hidden;
+}
+
+.notch-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  opacity: 0.85;
+  animation: pulse-bar 2.2s ease-in-out infinite;
+}
+
+@keyframes pulse-bar {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.95; }
+}
+
+.quick-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 280px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  background: rgba(14, 14, 18, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+.quick-reply-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f4f4f5;
+  font-size: 12px;
+}
+
+.mic-btn, .send-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  border: none;
+  border-radius: 7px;
+  color: #e4e4e7;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.mic-btn.is-listening {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+}
+
+.pill-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.act-btn {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.act-approve {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+
+.act-deny {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}

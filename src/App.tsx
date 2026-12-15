@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff } from "lucide-react";
+import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff, Send } from "lucide-react";
 import "./App.css";
 
 type AlertKind = "ci" | "pr" | "agent";
@@ -12,6 +13,8 @@ interface HudAlert {
   repo: string;
   summary: string;
   age: string;
+  createdAt: number;
+  actionable?: boolean;
 }
 
 const INITIAL_ALERTS: HudAlert[] = [
@@ -21,6 +24,7 @@ const INITIAL_ALERTS: HudAlert[] = [
     repo: "Vishnu852002/maindomain",
     summary: "Tests failed: auth.test.ts:42",
     age: "1m",
+    createdAt: Date.now() - 60_000,
   },
   {
     id: "2",
@@ -28,6 +32,7 @@ const INITIAL_ALERTS: HudAlert[] = [
     repo: "Vishnu852002/devhud",
     summary: "PR #12: Review requested",
     age: "4m",
+    createdAt: Date.now() - 240_000,
   },
   {
     id: "3",
@@ -35,8 +40,16 @@ const INITIAL_ALERTS: HudAlert[] = [
     repo: "Dev (OpenBot)",
     summary: "Waiting: approve deploy",
     age: "now",
+    createdAt: Date.now(),
+    actionable: true,
   },
 ];
+
+function formatElapsed(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  return `${Math.floor(secs / 60)}m`;
+}
 
 function AlertIcon({ kind }: { kind: AlertKind }) {
   if (kind === "ci") return <AlertCircle size={14} className="icon-ci" />;
@@ -128,10 +141,43 @@ function App() {
   }
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
   const [expanded, setExpanded] = useState(false);
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [listening, setListening] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    getCurrentWindow().setSize(new LogicalSize(300, expanded ? 200 : 44));
-  }, [expanded]);
+    const height = expanded ? 200 : replyOpen ? 84 : 44;
+    getCurrentWindow().setSize(new LogicalSize(300, height));
+  }, [expanded, replyOpen]);
+
+  useEffect(() => {
+    if (alerts.length === 0) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [alerts.length]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === "g" || e.key === "G")) {
+        e.preventDefault();
+        setReplyOpen(true);
+        setListening(false);
+        setTimeout(() => inputRef.current?.focus(), 30);
+      } else if (e.altKey && (e.key === "v" || e.key === "V")) {
+        e.preventDefault();
+        setReplyOpen(true);
+        setListening((prev) => !prev);
+        setTimeout(() => inputRef.current?.focus(), 30);
+      } else if (e.key === "Escape" && replyOpen) {
+        setReplyOpen(false);
+        setListening(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [replyOpen]);
 
   useEffect(() => {
     const unlisten = listen<string>("hud-alert", (event) => {
@@ -143,6 +189,8 @@ function App() {
           repo: String(data.repo || "agent"),
           summary: String(data.summary || "Update"),
           age: "now",
+          createdAt: Date.now(),
+          actionable: Boolean(data.actionable),
         };
         setAlerts((prev) => [next, ...prev].slice(0, 8));
         setExpanded(true);
@@ -159,12 +207,32 @@ function App() {
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   };
 
+  const handleDecision = (alert: HudAlert, decision: "approve" | "deny") => {
+    invoke("send_hud_reply", {
+      payload: JSON.stringify({ type: "decision", decision, id: alert.id, repo: alert.repo }),
+    }).catch(() => {});
+    dismiss(alert.id);
+  };
+
+  const submitReply = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = replyText.trim();
+    if (!text) return;
+    invoke("send_hud_reply", {
+      payload: JSON.stringify({ type: "message", text }),
+    }).catch(() => {});
+    setReplyText("");
+    setReplyOpen(false);
+    setListening(false);
+  };
+
   const resetDemo = () => {
     setAlerts(INITIAL_ALERTS);
     setExpanded(true);
   };
 
   const hasAlerts = alerts.length > 0;
+  const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
 
   return (
     <div className="island-root" data-tauri-drag-region>
@@ -177,8 +245,33 @@ function App() {
         <span className="island-label">
           {hasAlerts ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : "devhud"}
         </span>
+        {hasAlerts && <span className="notch-timer">{latestElapsed}</span>}
         {expanded ? <ChevronUp size={12} className="chev" /> : <ChevronDown size={12} className="chev" />}
+        {hasAlerts && <span className="notch-progress" />}
       </div>
+
+      {replyOpen && (
+        <form className="quick-reply-bar" onSubmit={submitReply}>
+          <button
+            type="button"
+            className={`mic-btn ${listening ? "is-listening" : ""}`}
+            onClick={() => setListening((l) => !l)}
+            title="Toggle voice (Alt+V)"
+          >
+            <Mic size={12} />
+          </button>
+          <input
+            ref={inputRef}
+            className="quick-reply-input"
+            value={replyText}
+            onChange={(e) => setReplyText(e.target.value)}
+            placeholder={listening ? "Listening..." : "Reply to active agent..."}
+          />
+          <button type="submit" className="send-btn" title="Send">
+            <Send size={12} />
+          </button>
+        </form>
+      )}
 
       {expanded && (
         <div className="island-drawer">
@@ -192,6 +285,16 @@ function App() {
                     <span className="pill-age">{alert.age}</span>
                   </div>
                   <div className="pill-summary">{alert.summary}</div>
+                  {alert.actionable && (
+                    <div className="pill-actions">
+                      <button className="act-btn act-approve" onClick={() => handleDecision(alert, "approve")}>
+                        Approve
+                      </button>
+                      <button className="act-btn act-deny" onClick={() => handleDecision(alert, "deny")}>
+                        Deny
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <button
                   className="pill-dismiss"
