@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -8,6 +9,19 @@ use tauri::{
 };
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
+static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn schedule_auto_hide(app: tauri::AppHandle, show_item: CheckMenuItem<tauri::Wry>, generation: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        if ALERT_GEN.load(Ordering::Relaxed) == generation {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.hide();
+            }
+            let _ = show_item.set_checked(false);
+        }
+    });
+}
 
 fn set_hud_visible(
     app: &tauri::AppHandle,
@@ -135,6 +149,7 @@ pub fn run() {
             tray_builder.build(app)?;
 
             let app_handle = app.handle().clone();
+            let show_item_http = show_item.clone();
             std::thread::spawn(move || {
                 if let Ok(listener) = TcpListener::bind("127.0.0.1:4789") {
                     for stream in listener.incoming().flatten() {
@@ -150,6 +165,13 @@ pub fn run() {
                                         let _ = win.show();
                                         let _ = win.set_always_on_top(true);
                                     }
+                                    let _ = show_item_http.set_checked(true);
+                                    let generation = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+                                    schedule_auto_hide(
+                                        app_handle.clone(),
+                                        show_item_http.clone(),
+                                        generation,
+                                    );
                                 }
                             }
                             let _ = stream.write_all(
