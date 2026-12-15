@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff } from "lucide-react";
 import "./App.css";
 
 type AlertKind = "ci" | "pr" | "agent";
@@ -42,7 +43,88 @@ function AlertIcon({ kind }: { kind: AlertKind }) {
   return <Bot size={14} className="icon-agent" />;
 }
 
+const AGENT_SETUP_PROMPT = `Connect yourself to devhud (http://127.0.0.1:4789/event) so you can notify me while I'm gaming.
+When you finish a task, hit an error, or need my approval, POST JSON:
+{ "kind": "agent", "repo": "<project>", "summary": "<1-line status>" }
+Keep summaries under 60 chars and only ping me when action is needed.`;
+
+function SettingsView() {
+  const [listenerOn, setListenerOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [quietOn, setQuietOn] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const copyPrompt = async () => {
+    await navigator.clipboard.writeText(AGENT_SETUP_PROMPT);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="settings-root">
+      <div className="settings-header">
+        <span className="dot-ok status-dot" />
+        <div>
+          <h1>devhud</h1>
+          <p>Lightweight developer HUD for gaming</p>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <label className="setting-row">
+          <span className="setting-info">
+            <Radio size={15} />
+            <span>
+              <strong>Local Harness Bridge</strong>
+              <small>Listen on 127.0.0.1:4789/event</small>
+            </span>
+          </span>
+          <input type="checkbox" checked={listenerOn} onChange={(e) => setListenerOn(e.target.checked)} />
+        </label>
+
+        <label className="setting-row">
+          <span className="setting-info">
+            <Mic size={15} />
+            <span>
+              <strong>Push-to-Talk Voice (Alt+V)</strong>
+              <small>Speak to your active coding agent</small>
+            </span>
+          </span>
+          <input type="checkbox" checked={voiceOn} onChange={(e) => setVoiceOn(e.target.checked)} />
+        </label>
+
+        <label className="setting-row">
+          <span className="setting-info">
+            <BellOff size={15} />
+            <span>
+              <strong>Quiet Mode</strong>
+              <small>Hide notch when all checks are green</small>
+            </span>
+          </span>
+          <input type="checkbox" checked={quietOn} onChange={(e) => setQuietOn(e.target.checked)} />
+        </label>
+      </div>
+
+      <div className="settings-card prompt-card">
+        <div className="prompt-top">
+          <strong>Auto-Connect Any Agent</strong>
+          <button className="copy-btn" onClick={copyPrompt}>
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? "Copied" : "Copy Setup Prompt"}
+          </button>
+        </div>
+        <p className="prompt-desc">
+          Paste this into OpenBot, Claude Code, Codex, or OpenCode—the agent will wire itself up to devhud.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function App() {
+  if (getCurrentWindow().label === "settings") {
+    return <SettingsView />;
+  }
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
   const [expanded, setExpanded] = useState(false);
 

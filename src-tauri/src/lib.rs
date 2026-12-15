@@ -72,12 +72,21 @@ pub fn run() {
                 false,
                 None::<&str>,
             )?;
+            let settings_item =
+                MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit devhud", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &bring_front_item, &click_through_item, &sep, &quit_item],
+                &[
+                    &show_item,
+                    &bring_front_item,
+                    &click_through_item,
+                    &settings_item,
+                    &sep,
+                    &quit_item,
+                ],
             )?;
 
             let show_item_menu = show_item.clone();
@@ -95,6 +104,12 @@ pub fn run() {
                         CLICK_THROUGH.store(next, Ordering::Relaxed);
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.set_ignore_cursor_events(next);
+                        }
+                    }
+                    "settings" => {
+                        if let Some(win) = app.get_webview_window("settings") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
                         }
                     }
                     "quit" => app.exit(0),

@@ -23,6 +23,15 @@
         "focusable": false,
         "alwaysOnTop": true,
         "resizable": false
+      },
+      {
+        "label": "settings",
+        "title": "devhud Settings",
+        "width": 460,
+        "height": 420,
+        "visible": false,
+        "resizable": false,
+        "center": true
       }
     ],
     "security": {
