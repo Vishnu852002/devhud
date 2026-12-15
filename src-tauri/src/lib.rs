@@ -175,8 +175,9 @@ pub fn run() {
                                 }
                             }
                             let _ = stream.write_all(
-                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
                             );
+                            let _ = stream.flush();
                         }
                     }
                 }
