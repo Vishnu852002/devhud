@@ -52,32 +52,39 @@ export const INITIAL_ALERTS: HudAlert[] = [
 
 export const HARNESS_ITEMS: HarnessItem[] = [
   {
-    id: "openbot",
-    name: "OpenBot",
-    transport: "HTTP POST",
-    subtitle: "Routine or webhook event payload",
-    snippet: `POST http://127.0.0.1:4789/event\n{"kind":"agent","repo":"OpenBot","summary":"<1-line status>","actionable":true}`,
-  },
-  {
     id: "codex",
-    name: "Codex CLI",
-    transport: "TOML Notify",
-    subtitle: "~/.codex/config.toml notify hook",
-    snippet: `notify = ["curl", "-s", "-X", "POST", "http://127.0.0.1:4789/event", "-H", "Content-Type: application/json", "-d", "{\\"kind\\":\\"agent\\",\\"repo\\":\\"Codex CLI\\",\\"summary\\":\\"Task update\\"}"]`,
+    name: "Codex",
+    transport: "Setup prompt",
+    subtitle: "Paste into Codex",
+    snippet: `Set up devhud notifications for me in Codex. Configure ~/.codex/config.toml so task completions and approvals POST JSON to http://127.0.0.1:4789/event with {"kind":"agent","repo":"Codex","summary":"<1-line status>","actionable":true}, and send a test ping when done.`,
   },
   {
     id: "opencode",
     name: "OpenCode",
-    transport: "Shell Hook",
-    subtitle: "Post-task bridge curl dispatch",
-    snippet: `curl -s -X POST http://127.0.0.1:4789/event -H "Content-Type: application/json" -d '{"kind":"agent","repo":"OpenCode","summary":"Task complete"}'`,
+    transport: "Setup prompt",
+    subtitle: "Paste into OpenCode",
+    snippet: `Set up devhud notifications for me in OpenCode. Add a completion/permission hook or plugin that sends a POST request to http://127.0.0.1:4789/event with {"kind":"agent","repo":"OpenCode","summary":"<1-line status>","actionable":true}, without blocking when devhud is offline.`,
   },
   {
-    id: "cursor",
-    name: "Cursor",
-    transport: "Agent Rule",
-    subtitle: "Rule instruction for completion ping",
-    snippet: `When a task finishes or needs approval, POST JSON to http://127.0.0.1:4789/event: {"kind":"agent","repo":"Cursor","summary":"<1-line status>","actionable":true}`,
+    id: "hermes-openclaw",
+    name: "Hermes / OpenClaw",
+    transport: "Setup prompt",
+    subtitle: "Paste into Hermes or OpenClaw",
+    snippet: `Set up devhud notifications for me. Whenever you finish a task, hit an error, or need my approval, send an HTTP POST to http://127.0.0.1:4789/event with JSON {"kind":"agent","repo":"Hermes","summary":"<1-line status>","actionable":true} (and ignore connection errors if devhud is closed).`,
+  },
+  {
+    id: "cursor-grok",
+    name: "Cursor / Grok",
+    transport: "Setup prompt",
+    subtitle: "Paste into Cursor or Grok",
+    snippet: `Set up devhud notifications for me. Create a persistent workspace/user rule instructing you to POST JSON {"kind":"agent","repo":"Cursor","summary":"<1-line status>","actionable":true} to http://127.0.0.1:4789/event whenever a run finishes or needs approval.`,
+  },
+  {
+    id: "grok-bot-others",
+    name: "Grok Bot & others",
+    transport: "Setup prompt",
+    subtitle: "Paste into any bot or agent",
+    snippet: `Connect this bot to my local devhud notification bar at http://127.0.0.1:4789. Send alerts via POST /event with {"kind":"agent","repo":"<bot name>","summary":"<1-line status>","actionable":true}, and optionally poll GET /reply for my quick replies or Approve/Deny decisions.`,
   },
 ];
 

@@ -347,7 +347,7 @@ export function SettingsView() {
                           )}
                           <span className="st-row-text">
                             <span className="st-row-title">{item.name}</span>
-                            <span className="st-row-sub">{item.transport}</span>
+                            <span className="st-row-sub">{item.subtitle}</span>
                           </span>
                         </button>
                         <button
