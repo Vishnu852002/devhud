@@ -62,11 +62,29 @@ When you finish a task, hit an error, or need my approval, POST JSON:
 { "kind": "agent", "repo": "<project>", "summary": "<1-line status>" }
 Keep summaries under 60 chars and only ping me when action is needed.`;
 
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val === "true";
+  } catch {
+    return fallback;
+  }
+}
+
 function SettingsView() {
-  const [listenerOn, setListenerOn] = useState(true);
-  const [voiceOn, setVoiceOn] = useState(false);
-  const [quietOn, setQuietOn] = useState(true);
+  const [listenerOn, setListenerOn] = useState(() => readStoredBool("devhud.listenerOn", true));
+  const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
+  const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
   const [copied, setCopied] = useState(false);
+
+  const updateToggle = (key: string, setter: (v: boolean) => void, value: boolean) => {
+    setter(value);
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const copyPrompt = async () => {
     await navigator.clipboard.writeText(AGENT_SETUP_PROMPT);
@@ -93,7 +111,7 @@ function SettingsView() {
               <small>Listen on 127.0.0.1:4789/event</small>
             </span>
           </span>
-          <input type="checkbox" checked={listenerOn} onChange={(e) => setListenerOn(e.target.checked)} />
+          <input type="checkbox" checked={listenerOn} onChange={(e) => updateToggle("devhud.listenerOn", setListenerOn, e.target.checked)} />
         </label>
 
         <label className="setting-row">
@@ -104,7 +122,7 @@ function SettingsView() {
               <small>Speak to your active coding agent</small>
             </span>
           </span>
-          <input type="checkbox" checked={voiceOn} onChange={(e) => setVoiceOn(e.target.checked)} />
+          <input type="checkbox" checked={voiceOn} onChange={(e) => updateToggle("devhud.voiceOn", setVoiceOn, e.target.checked)} />
         </label>
 
         <label className="setting-row">
@@ -115,7 +133,7 @@ function SettingsView() {
               <small>Hide notch when all checks are green</small>
             </span>
           </span>
-          <input type="checkbox" checked={quietOn} onChange={(e) => setQuietOn(e.target.checked)} />
+          <input type="checkbox" checked={quietOn} onChange={(e) => updateToggle("devhud.quietOn", setQuietOn, e.target.checked)} />
         </label>
       </div>
 
@@ -146,11 +164,31 @@ function App() {
   const [listening, setListening] = useState(false);
   const [now, setNow] = useState(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const height = expanded ? 200 : replyOpen ? 84 : 44;
-    getCurrentWindow().setSize(new LogicalSize(300, height));
-  }, [expanded, replyOpen]);
+    const syncSize = () => {
+      if (!expanded && !replyOpen) {
+        getCurrentWindow().setSize(new LogicalSize(300, 44)).catch(() => {});
+        return;
+      }
+      const measured = rootRef.current?.scrollHeight ?? (expanded ? 200 : 84);
+      const height = Math.min(320, Math.max(expanded ? 120 : 84, Math.ceil(measured)));
+      getCurrentWindow().setSize(new LogicalSize(300, height)).catch(() => {});
+    };
+
+    const raf = requestAnimationFrame(syncSize);
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(raf);
+    }
+    const observer = new ResizeObserver(() => syncSize());
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [expanded, replyOpen, alerts]);
 
   useEffect(() => {
     if (alerts.length === 0) return;
@@ -159,25 +197,93 @@ function App() {
   }, [alerts.length]);
 
   useEffect(() => {
+    const openQuickReply = () => {
+      setReplyOpen(true);
+      setListening(false);
+      setTimeout(() => inputRef.current?.focus(), 30);
+    };
+    const toggleVoiceReply = () => {
+      setReplyOpen(true);
+      setListening((prev) => !prev);
+      setTimeout(() => inputRef.current?.focus(), 30);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === "g" || e.key === "G")) {
         e.preventDefault();
-        setReplyOpen(true);
-        setListening(false);
-        setTimeout(() => inputRef.current?.focus(), 30);
+        openQuickReply();
       } else if (e.altKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
-        setReplyOpen(true);
-        setListening((prev) => !prev);
-        setTimeout(() => inputRef.current?.focus(), 30);
+        toggleVoiceReply();
       } else if (e.key === "Escape" && replyOpen) {
         setReplyOpen(false);
         setListening(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+
+    const unlistenQuick = listen("hotkey-quick-reply", openQuickReply);
+    const unlistenVoice = listen("hotkey-voice-reply", toggleVoiceReply);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unlistenQuick.then((fn) => fn()).catch(() => {});
+      unlistenVoice.then((fn) => fn()).catch(() => {});
+    };
   }, [replyOpen]);
+
+  useEffect(() => {
+    if (!listening) return;
+    type SpeechRecognitionCtor = new () => {
+      continuous: boolean;
+      interimResults: boolean;
+      lang: string;
+      onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Recognition = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Recognition) {
+      setListening(false);
+      return;
+    }
+
+    const recognition = new Recognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((res) => res[0]?.transcript ?? "")
+        .join("")
+        .trim();
+      if (transcript) {
+        setReplyText(transcript);
+      }
+    };
+    recognition.onerror = () => setListening(false);
+    recognition.onend = () => setListening(false);
+
+    try {
+      recognition.start();
+    } catch {
+      setListening(false);
+    }
+
+    return () => {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore stop errors
+      }
+    };
+  }, [listening]);
 
   useEffect(() => {
     const unlisten = listen<string>("hud-alert", (event) => {
@@ -235,7 +341,7 @@ function App() {
   const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
 
   return (
-    <div className="island-root" data-tauri-drag-region>
+    <div ref={rootRef} className="island-root" data-tauri-drag-region>
       <div
         className={`island-notch ${expanded ? "is-expanded" : ""} ${hasAlerts ? "has-alerts" : ""}`}
         onClick={() => setExpanded((e) => !e)}

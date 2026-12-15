@@ -9,10 +9,18 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager,
 };
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// Global accelerators that open the HUD for a reply, paired with the event the
+/// frontend listens for. `Alt+G` is typed quick reply, `Alt+V` is voice reply.
+const REPLY_HOTKEYS: [(&str, &str); 2] = [
+    ("Alt+G", "hotkey-quick-reply"),
+    ("Alt+V", "hotkey-voice-reply"),
+];
 
 #[tauri::command]
 fn send_hud_reply(payload: String) {
@@ -70,10 +78,25 @@ fn toggle_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
     }
 }
 
+/// Bring the HUD forward for keyboard use: the window is declared
+/// `focusable: false` in tauri.conf.json so it never steals focus from games,
+/// so it has to become focusable before it can accept a quick or voice reply.
+fn focus_hud_for_reply(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
+        let _ = window.set_focusable(true);
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+        let _ = show_item.set_checked(true);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(Some(monitor)) = window.primary_monitor() {
@@ -161,6 +184,23 @@ pub fn run() {
 
             tray_builder.build(app)?;
 
+            let show_item_hotkeys = show_item.clone();
+            for (accelerator, event_name) in REPLY_HOTKEYS {
+                let show_item_hotkey = show_item_hotkeys.clone();
+                if let Err(err) = app
+                    .global_shortcut()
+                    .on_shortcut(accelerator, move |app, _shortcut, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        focus_hud_for_reply(app, &show_item_hotkey);
+                        let _ = app.emit(event_name, ());
+                    })
+                {
+                    eprintln!("[devhud] could not register {accelerator}: {err}");
+                }
+            }
+
             let app_handle = app.handle().clone();
             let show_item_http = show_item.clone();
             std::thread::spawn(move || {
@@ -227,4 +267,29 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![send_hud_reply])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REPLY_HOTKEYS;
+
+    #[test]
+    fn reply_hotkeys_parse_and_are_unique() {
+        let mut seen = Vec::new();
+        for (accelerator, event_name) in REPLY_HOTKEYS {
+            let parsed = accelerator
+                .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                .unwrap_or_else(|e| panic!("{accelerator} is not a valid accelerator: {e}"));
+            assert!(
+                !seen.contains(&parsed),
+                "{accelerator} is registered more than once"
+            );
+            seen.push(parsed);
+            assert!(
+                event_name.starts_with("hotkey-"),
+                "{event_name} should be a hotkey-* frontend event"
+            );
+        }
+        assert_eq!(seen.len(), 2);
+    }
 }
