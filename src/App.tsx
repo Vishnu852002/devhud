@@ -314,6 +314,8 @@ function App() {
       } else if (e.key === "Escape" && replyOpen) {
         setReplyOpen(false);
         setListening(false);
+      } else if (e.key === "Escape" && expanded) {
+        setExpanded(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -326,7 +328,7 @@ function App() {
       unlistenQuick.then((fn) => fn()).catch(() => {});
       unlistenVoice.then((fn) => fn()).catch(() => {});
     };
-  }, [replyOpen]);
+  }, [replyOpen, expanded]);
 
   useEffect(() => {
     if (!listening) return;
