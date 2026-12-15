@@ -30,7 +30,7 @@
         "width": 460,
         "height": 420,
         "visible": false,
-        "resizable": false,
+        "resizable": true,
         "center": true
       }
     ],
