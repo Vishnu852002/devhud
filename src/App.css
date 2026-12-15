@@ -76,6 +76,11 @@ body,
   font-weight: 600;
   letter-spacing: 0.02em;
   color: #e4e4e7;
+  transition: color 0.18s ease;
+}
+
+.island-label.is-toast {
+  color: #86efac;
 }
 
 .chev {
