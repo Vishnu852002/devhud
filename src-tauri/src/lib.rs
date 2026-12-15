@@ -24,6 +24,16 @@ fn set_hud_visible(
     }
 }
 
+fn force_show_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+        let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = show_item.set_checked(true);
+    }
+}
+
 fn toggle_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
     if let Some(window) = app.get_webview_window("main") {
         let currently_visible = window.is_visible().unwrap_or(false);
@@ -52,8 +62,8 @@ pub fn run() {
 
             let show_item =
                 CheckMenuItem::with_id(app, "toggle", "Show HUD", true, false, None::<&str>)?;
-            let pin_top_item =
-                MenuItem::with_id(app, "pin_top", "Pin to Top", true, None::<&str>)?;
+            let bring_front_item =
+                MenuItem::with_id(app, "bring_front", "Bring to Front", true, None::<&str>)?;
             let click_through_item = CheckMenuItem::with_id(
                 app,
                 "click_through",
@@ -67,7 +77,7 @@ pub fn run() {
 
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &pin_top_item, &click_through_item, &sep, &quit_item],
+                &[&show_item, &bring_front_item, &click_through_item, &sep, &quit_item],
             )?;
 
             let show_item_menu = show_item.clone();
@@ -79,7 +89,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "toggle" => toggle_hud(app, &show_item_menu),
-                    "pin_top" => set_hud_visible(app, &show_item_menu, true),
+                    "bring_front" => force_show_hud(app, &show_item_menu),
                     "click_through" => {
                         let next = !CLICK_THROUGH.load(Ordering::Relaxed);
                         CLICK_THROUGH.store(next, Ordering::Relaxed);
