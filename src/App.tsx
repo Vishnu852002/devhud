@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertCircle, GitPullRequest, Bot, X, RotateCw, EyeOff, Eye } from "lucide-react";
+import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp } from "lucide-react";
 import "./App.css";
 
 type AlertKind = "ci" | "pr" | "agent";
@@ -44,7 +44,7 @@ function AlertIcon({ kind }: { kind: AlertKind }) {
 
 function App() {
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
-  const [quietMode, setQuietMode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const dismiss = (id: string) => {
     setAlerts((prev) => prev.filter((a) => a.id !== id));
@@ -52,52 +52,55 @@ function App() {
 
   const resetDemo = () => {
     setAlerts(INITIAL_ALERTS);
-    setQuietMode(false);
+    setExpanded(true);
   };
 
+  const hasAlerts = alerts.length > 0;
+
   return (
-    <div className="hud-root" data-tauri-drag-region>
-      <div className="hud-header" data-tauri-drag-region>
-        <span className="hud-brand" data-tauri-drag-region>
-          <span className="dot" /> devhud
+    <div className="island-root" data-tauri-drag-region>
+      <div
+        className={`island-notch ${expanded ? "is-expanded" : ""} ${hasAlerts ? "has-alerts" : ""}`}
+        onClick={() => setExpanded((e) => !e)}
+        title={expanded ? "Collapse HUD" : "Expand alerts"}
+      >
+        <span className={`status-dot ${hasAlerts ? "dot-alert" : "dot-ok"}`} />
+        <span className="island-label">
+          {hasAlerts ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : "devhud"}
         </span>
-        <div className="hud-controls">
-          <button
-            className="ctrl-btn"
-            onClick={() => setQuietMode((q) => !q)}
-            title={quietMode ? "Show alerts" : "Quiet mode"}
-          >
-            {quietMode ? <Eye size={12} /> : <EyeOff size={12} />}
-          </button>
-          {alerts.length === 0 && (
-            <button className="ctrl-btn" onClick={resetDemo} title="Reset demo alerts">
-              <RotateCw size={12} />
-            </button>
-          )}
-        </div>
+        {expanded ? <ChevronUp size={12} className="chev" /> : <ChevronDown size={12} className="chev" />}
       </div>
 
-      {!quietMode && alerts.length > 0 && (
-        <div className="pill-stack">
-          {alerts.map((alert) => (
-            <div key={alert.id} className={`hud-pill kind-${alert.kind}`}>
-              <AlertIcon kind={alert.kind} />
-              <div className="pill-body">
-                <div className="pill-top">
-                  <span className="pill-repo">{alert.repo}</span>
-                  <span className="pill-age">{alert.age}</span>
+      {expanded && (
+        <div className="island-drawer">
+          {hasAlerts ? (
+            alerts.map((alert) => (
+              <div key={alert.id} className={`hud-pill kind-${alert.kind}`}>
+                <AlertIcon kind={alert.kind} />
+                <div className="pill-body">
+                  <div className="pill-top">
+                    <span className="pill-repo">{alert.repo}</span>
+                    <span className="pill-age">{alert.age}</span>
+                  </div>
+                  <div className="pill-summary">{alert.summary}</div>
                 </div>
-                <div className="pill-summary">{alert.summary}</div>
+                <button
+                  className="pill-dismiss"
+                  onClick={() => dismiss(alert.id)}
+                  title="Dismiss"
+                >
+                  <X size={12} />
+                </button>
               </div>
-              <button
-                className="pill-dismiss"
-                onClick={() => dismiss(alert.id)}
-                title="Dismiss"
-              >
-                <X size={12} />
+            ))
+          ) : (
+            <div className="empty-pill">
+              <span>All clear</span>
+              <button className="ctrl-btn" onClick={resetDemo} title="Reset demo alerts">
+                <RotateCw size={12} />
               </button>
             </div>
-          ))}
+          )}
         </div>
       )}
     </div>

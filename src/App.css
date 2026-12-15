@@ -21,66 +21,62 @@ body,
   overflow: hidden;
 }
 
-.hud-root {
+.island-root {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
-  padding: 8px;
+  padding: 6px 8px;
 }
 
-.hud-header {
-  display: flex;
+.island-notch {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
+  gap: 7px;
+  padding: 5px 12px;
   border-radius: 999px;
-  background: rgba(15, 17, 21, 0.72);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  cursor: grab;
+  background: rgba(12, 14, 18, 0.9);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease;
 }
 
-.hud-brand {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: #d4d4d8;
+.island-notch:hover {
+  background: rgba(18, 20, 26, 0.96);
+  transform: translateY(1px);
 }
 
-.dot {
-  width: 6px;
-  height: 6px;
+.status-dot {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
+}
+
+.dot-ok {
   background: #22c55e;
   box-shadow: 0 0 6px #22c55e;
 }
 
-.hud-controls {
-  display: flex;
-  gap: 4px;
+.dot-alert {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
 }
 
-.ctrl-btn {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
+.island-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #e4e4e7;
+}
+
+.chev {
   color: #a1a1aa;
-  cursor: pointer;
 }
 
-.ctrl-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-}
-
-.pill-stack {
+.island-drawer {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -92,10 +88,10 @@ body,
   gap: 8px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(15, 17, 21, 0.82);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  background: rgba(12, 14, 18, 0.92);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
 .icon-ci {
@@ -141,7 +137,8 @@ body,
   white-space: nowrap;
 }
 
-.pill-dismiss {
+.pill-dismiss,
+.ctrl-btn {
   display: grid;
   place-items: center;
   width: 20px;
@@ -149,11 +146,24 @@ body,
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #71717a;
+  color: #a1a1aa;
   cursor: pointer;
 }
 
-.pill-dismiss:hover {
-  background: rgba(255, 255, 255, 0.1);
+.pill-dismiss:hover,
+.ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
   color: #fff;
+}
+
+.empty-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(12, 14, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  color: #a1a1aa;
 }
