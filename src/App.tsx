@@ -258,6 +258,10 @@ function App() {
   }, [alerts.length]);
 
   useEffect(() => {
+    invoke("set_auto_hide_paused", { paused: expanded || replyOpen }).catch(() => {});
+  }, [expanded, replyOpen]);
+
+  useEffect(() => {
     const win = getCurrentWindow();
     if (quietOn && alerts.length === 0 && !replyOpen && !expanded) {
       win.hide().catch(() => {});
