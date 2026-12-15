@@ -81,6 +81,10 @@ function SettingsView() {
   const [testPing, setTestPing] = useState<"idle" | "sending" | "sent" | "error">("idle");
 
   useEffect(() => {
+    invoke("set_bridge_enabled", { enabled: listenerOn }).catch(() => {});
+  }, [listenerOn]);
+
+  useEffect(() => {
     invoke<boolean>("check_claude_hook_status")
       .then((installed) => {
         if (installed) setHookStatus((current) => current === "idle" ? "connected" : current);
