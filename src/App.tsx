@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff } from "lucide-react";
 import "./App.css";
@@ -128,6 +128,10 @@ function App() {
   }
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    getCurrentWindow().setSize(new LogicalSize(300, expanded ? 200 : 44));
+  }, [expanded]);
 
   useEffect(() => {
     const unlisten = listen<string>("hud-alert", (event) => {

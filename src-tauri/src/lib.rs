@@ -154,9 +154,25 @@ pub fn run() {
                 if let Ok(listener) = TcpListener::bind("127.0.0.1:4789") {
                     for stream in listener.incoming().flatten() {
                         let mut stream = stream;
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
                         let mut buf = [0u8; 4096];
-                        if let Ok(n) = stream.read(&mut buf) {
-                            let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut total = 0;
+                        while total < buf.len() {
+                            match stream.read(&mut buf[total..]) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    total += n;
+                                    let s = String::from_utf8_lossy(&buf[..total]);
+                                    if let Some(idx) = s.find("\r\n\r\n") {
+                                        if !s[idx + 4..].trim().is_empty() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if total > 0 {
+                            let req = String::from_utf8_lossy(&buf[..total]);
                             if let Some(body_idx) = req.find("\r\n\r\n") {
                                 let body = req[body_idx + 4..].trim();
                                 if !body.is_empty() {
@@ -174,11 +190,11 @@ pub fn run() {
                                     );
                                 }
                             }
-                            let _ = stream.write_all(
-                                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
-                            );
-                            let _ = stream.flush();
                         }
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                        );
+                        let _ = stream.flush();
                     }
                 }
             });
