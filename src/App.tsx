@@ -238,9 +238,29 @@ function App() {
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [listening, setListening] = useState(false);
+  const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
   const [now, setNow] = useState(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "devhud.quietOn") {
+        setQuietOn(e.newValue === null ? true : e.newValue === "true");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
+    const win = getCurrentWindow();
+    if (quietOn && alerts.length === 0 && !replyOpen && !expanded) {
+      win.hide().catch(() => {});
+    } else {
+      win.show().catch(() => {});
+    }
+  }, [quietOn, alerts.length, replyOpen, expanded]);
 
   useEffect(() => {
     const syncSize = () => {
@@ -458,35 +478,44 @@ function App() {
       {expanded && (
         <div className="island-drawer">
           {hasAlerts ? (
-            alerts.map((alert) => (
-              <div key={alert.id} className={`hud-pill kind-${alert.kind}`}>
-                <AlertIcon kind={alert.kind} />
-                <div className="pill-body">
-                  <div className="pill-top">
-                    <span className="pill-repo">{alert.repo}</span>
-                    <span className="pill-age">{alert.age}</span>
-                  </div>
-                  <div className="pill-summary">{alert.summary}</div>
-                  {alert.actionable && (
-                    <div className="pill-actions">
-                      <button className="act-btn act-approve" onClick={() => handleDecision(alert, "approve")}>
-                        Approve
-                      </button>
-                      <button className="act-btn act-deny" onClick={() => handleDecision(alert, "deny")}>
-                        Deny
-                      </button>
+            <>
+              {alerts.map((alert) => (
+                <div key={alert.id} className={`hud-pill kind-${alert.kind}`}>
+                  <AlertIcon kind={alert.kind} />
+                  <div className="pill-body">
+                    <div className="pill-top">
+                      <span className="pill-repo">{alert.repo}</span>
+                      <span className="pill-age">{alert.age}</span>
                     </div>
-                  )}
+                    <div className="pill-summary">{alert.summary}</div>
+                    {alert.actionable && (
+                      <div className="pill-actions">
+                        <button className="act-btn act-approve" onClick={() => handleDecision(alert, "approve")}>
+                          Approve
+                        </button>
+                        <button className="act-btn act-deny" onClick={() => handleDecision(alert, "deny")}>
+                          Deny
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    className="pill-dismiss"
+                    onClick={() => dismiss(alert.id)}
+                    title="Dismiss"
+                  >
+                    <X size={12} />
+                  </button>
                 </div>
-                <button
-                  className="pill-dismiss"
-                  onClick={() => dismiss(alert.id)}
-                  title="Dismiss"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            ))
+              ))}
+              {alerts.length > 1 && (
+                <div className="drawer-footer">
+                  <button className="clear-all-btn" onClick={() => setAlerts([])}>
+                    Clear all
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
             <div className="empty-pill">
               <span>All clear</span>
