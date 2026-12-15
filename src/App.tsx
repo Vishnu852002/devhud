@@ -78,6 +78,15 @@ function SettingsView() {
   const [copied, setCopied] = useState(false);
   const [hookStatus, setHookStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
   const [hookError, setHookError] = useState<string | null>(null);
+  const [testPing, setTestPing] = useState<"idle" | "sending" | "sent" | "error">("idle");
+
+  useEffect(() => {
+    invoke<boolean>("check_claude_hook_status")
+      .then((installed) => {
+        if (installed) setHookStatus("connected");
+      })
+      .catch(() => {});
+  }, []);
 
   const updateToggle = (key: string, setter: (v: boolean) => void, value: boolean) => {
     setter(value);
@@ -103,6 +112,28 @@ function SettingsView() {
     } catch (err) {
       setHookStatus("error");
       setHookError(err instanceof Error ? err.message : String(err || "Failed to install hook"));
+    }
+  };
+
+  const sendTestAlert = async () => {
+    setTestPing("sending");
+    try {
+      const res = await fetch("http://127.0.0.1:4789/event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "agent",
+          repo: "devhud",
+          summary: "Test alert: approve action",
+          actionable: true,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setTestPing("sent");
+      setTimeout(() => setTestPing("idle"), 1800);
+    } catch {
+      setTestPing("error");
+      setTimeout(() => setTestPing("idle"), 2000);
     }
   };
 
@@ -171,6 +202,19 @@ function SettingsView() {
             <button className="copy-btn" onClick={copyPrompt}>
               {copied ? <Check size={13} /> : <Copy size={13} />}
               {copied ? "Copied" : "Copy Setup Prompt"}
+            </button>
+            <button
+              className={`connect-btn ${testPing === "sent" ? "is-connected" : testPing === "error" ? "is-error" : ""}`}
+              onClick={sendTestAlert}
+              disabled={testPing === "sending"}
+            >
+              {testPing === "sent"
+                ? "Sent ✓"
+                : testPing === "sending"
+                ? "Sending..."
+                : testPing === "error"
+                ? "Ping Failed"
+                : "Send Test Alert"}
             </button>
           </div>
         </div>
