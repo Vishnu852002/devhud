@@ -16,6 +16,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
+/// Set by the frontend while the user is typing or hovering, so an alert never
+/// disappears from under them.
+static AUTO_HIDE_PAUSED: AtomicBool = AtomicBool::new(false);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Global accelerators that open the HUD for a reply, paired with the event the
@@ -128,6 +131,12 @@ fn send_hud_reply(payload: String) {
     }
 }
 
+/// Whether the pending auto-hide may still run. A newer alert supersedes it, and
+/// a paused HUD keeps the alert open.
+fn auto_hide_allowed(generation: u64, current_generation: u64, paused: bool) -> bool {
+    !paused && generation == current_generation
+}
+
 fn schedule_auto_hide(
     app: tauri::AppHandle,
     show_item: CheckMenuItem<tauri::Wry>,
@@ -135,11 +144,27 @@ fn schedule_auto_hide(
 ) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
-        if ALERT_GEN.load(Ordering::Relaxed) == generation {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.hide();
+        let mut held_secs = 0u32;
+        loop {
+            let current = ALERT_GEN.load(Ordering::Relaxed);
+            let paused = AUTO_HIDE_PAUSED.load(Ordering::Relaxed);
+            if auto_hide_allowed(generation, current, paused) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+                let _ = show_item.set_checked(false);
+                return;
             }
-            let _ = show_item.set_checked(false);
+            if current != generation {
+                return;
+            }
+            if held_secs >= 300 {
+                // A pause nobody lifts must not leave this thread ticking.
+                return;
+            }
+            // Paused: hold the alert open and re-check once the user stops.
+            held_secs += 1;
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
 }
@@ -357,6 +382,11 @@ fn set_tray_tooltip(app: tauri::AppHandle, count: usize) {
     }
 }
 
+#[tauri::command]
+fn set_auto_hide_paused(paused: bool) {
+    AUTO_HIDE_PAUSED.store(paused, Ordering::Relaxed);
+}
+
 /// Turn a Claude Code hook event body into the alert shape the HUD renders.
 /// Anything that is not a Claude hook event is passed through unchanged.
 fn normalize_event_payload(body: &str) -> String {
@@ -555,7 +585,8 @@ pub fn run() {
             send_hud_reply,
             install_claude_hook,
             check_claude_hook_status,
-            set_tray_tooltip
+            set_tray_tooltip,
+            set_auto_hide_paused
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -781,6 +812,25 @@ mod tests {
         let body = r#"{"kind":"ci","repo":"devhud","summary":"build red"}"#;
         assert_eq!(normalize_event_payload(body), body);
         assert_eq!(normalize_event_payload("not json"), "not json");
+    }
+
+    #[test]
+    fn auto_hide_respects_pause_and_newer_alerts() {
+        assert!(auto_hide_allowed(3, 3, false));
+        assert!(!auto_hide_allowed(3, 3, true), "a paused HUD keeps its alert");
+        assert!(
+            !auto_hide_allowed(3, 4, false),
+            "a newer alert supersedes the older hide"
+        );
+        assert!(!auto_hide_allowed(3, 4, true));
+
+        set_auto_hide_paused(true);
+        assert!(AUTO_HIDE_PAUSED.load(Ordering::Relaxed));
+        set_auto_hide_paused(false);
+        assert!(
+            !AUTO_HIDE_PAUSED.load(Ordering::Relaxed),
+            "the pause must be reversible"
+        );
     }
 
     #[test]
