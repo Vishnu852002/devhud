@@ -37,15 +37,24 @@ import {
 } from "./types";
 import "./App.css";
 
+const HUD_WINDOW_WIDTH = 372;
+const HUD_COLLAPSED_HEIGHT = 36;
+const HUD_MIN_EXPANDED_HEIGHT = 88;
+const HUD_MAX_EXPANDED_HEIGHT = 540;
+
 const GENIE_OPEN_MS = 380;
 const GENIE_CLOSE_MS = 300;
 const SUBTLE_OPEN_MS = 170;
 const SUBTLE_CLOSE_MS = 130;
 
 function AlertGlyph({ kind }: { kind: AlertKind }) {
-  if (kind === "ci") return <AlertCircle size={13} className="icon-ci" />;
-  if (kind === "pr") return <GitPullRequest size={13} className="icon-pr" />;
-  return <Bot size={13} className="icon-agent" />;
+  if (kind === "ci") {
+    return <AlertCircle size={13} className="feed-glyph icon-ci" />;
+  }
+  if (kind === "pr") {
+    return <GitPullRequest size={13} className="feed-glyph icon-pr" />;
+  }
+  return <Bot size={13} className="feed-glyph icon-agent" />;
 }
 
 function prefersReducedMotion(): boolean {
@@ -162,7 +171,6 @@ function App() {
         phaseTimerRef.current = null;
       }, SUBTLE_OPEN_MS + 20);
     } else {
-      // Safety ceiling for WebGL Genie open in case rAF is throttled
       phaseTimerRef.current = window.setTimeout(() => {
         if (phaseRef.current === "opening") {
           phaseRef.current = "open";
@@ -189,7 +197,6 @@ function App() {
       return;
     }
 
-    // If closing from open (not reversing mid-open), snapshot the live DOM synchronously
     if (mode === "liquid" && curr === "open" && panelRef.current) {
       const cap = captureHudPanelTexture(panelRef.current, triggerRef.current);
       if (cap) {
@@ -213,7 +220,6 @@ function App() {
     }
   }, [finishClose]);
 
-  // Capture synchronous DOM texture right before first paint when entering opening
   useLayoutEffect(() => {
     if (
       effectiveAnim === "liquid" &&
@@ -299,7 +305,6 @@ function App() {
     }
   }, [quietOn, alerts.length, replyOpen, isVisibleSurface]);
 
-  // Outside-click dismissal when the HUD is open and interactive
   useEffect(() => {
     if (!isVisibleSurface && !replyOpen) return;
     const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -316,14 +321,17 @@ function App() {
     const syncSize = () => {
       if (!isVisibleSurface && !replyOpen) {
         getCurrentWindow()
-          .setSize(new LogicalSize(360, 40))
+          .setSize(new LogicalSize(HUD_WINDOW_WIDTH, HUD_COLLAPSED_HEIGHT))
           .catch(() => {});
         return;
       }
-      const measured = rootRef.current?.scrollHeight ?? 240;
-      const height = Math.min(400, Math.max(120, Math.ceil(measured) + 4));
+      const measured = rootRef.current?.scrollHeight ?? 200;
+      const height = Math.min(
+        HUD_MAX_EXPANDED_HEIGHT,
+        Math.max(HUD_MIN_EXPANDED_HEIGHT, Math.ceil(measured) + 6)
+      );
       getCurrentWindow()
-        .setSize(new LogicalSize(360, height))
+        .setSize(new LogicalSize(HUD_WINDOW_WIDTH, height))
         .catch(() => {});
     };
 
@@ -534,7 +542,9 @@ function App() {
       <button
         ref={triggerRef}
         type="button"
-        className={`hud-trigger ${isVisibleSurface ? "is-open" : ""}`}
+        className={`hud-trigger ${isVisibleSurface ? "is-open" : ""} ${
+          hasAlerts ? "has-alerts" : "is-idle"
+        }`}
         onClick={handleTriggerClick}
         title={isVisibleSurface ? "Collapse HUD" : "Open activity feed"}
       >
@@ -553,9 +563,9 @@ function App() {
           <span className="hud-timer">{latestElapsed}</span>
         )}
         {isVisibleSurface ? (
-          <ChevronUp size={12} className="hud-chev" />
+          <ChevronUp size={11} className="hud-chev is-visible" />
         ) : (
-          <ChevronDown size={12} className="hud-chev" />
+          <ChevronDown size={11} className="hud-chev" />
         )}
       </button>
 
@@ -612,14 +622,17 @@ function App() {
                 {hasAlerts ? (
                   <>
                     {alerts.map((alert) => (
-                      <div key={alert.id} className="feed-item">
-                        <span className={`feed-severity sev-${alert.kind}`} />
+                      <div
+                        key={alert.id}
+                        className="feed-item"
+                        data-kind={alert.kind}
+                      >
                         <AlertGlyph kind={alert.kind} />
                         <div className="feed-body">
                           <div className="feed-title">{alert.summary}</div>
                           <div className="feed-meta">
                             <span className="feed-source">{alert.repo}</span>
-                            <span className="feed-sep">·</span>
+                            <span className="feed-sep"> · </span>
                             <span className="feed-age">{alert.age}</span>
                           </div>
                           {alert.actionable && (

@@ -1,8 +1,8 @@
 /**
  * Synchronous DOM-measured Canvas2D rasterizer for the HUD panel.
- * Captures the exact layout, typography, severity bars, reply input, and
- * buttons at devicePixelRatio in <1ms so WebGL2 Genie deformation starts on
- * frame 0 without async SVG/Image decode flicker.
+ * Captures the exact layout, wrapped multi-line typography, reply input, and
+ * action pills at devicePixelRatio in <1ms so WebGL Genie deformation starts
+ * on frame 0 without async decode flicker.
  */
 
 export interface HudTextureCapture {
@@ -15,8 +15,6 @@ export interface HudTextureCapture {
 
 const FONT_SANS =
   '"Inter", "Segoe UI Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-const FONT_MONO =
-  '"Cascadia Mono", "JetBrains Mono", "Consolas", monospace';
 
 function roundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -57,10 +55,67 @@ function drawTruncatedText(
   const ellipsis = "…";
   const ellipsisW = ctx.measureText(ellipsis).width;
   let end = text.length;
-  while (end > 0 && ctx.measureText(text.slice(0, end)).width + ellipsisW > maxWidth) {
+  while (
+    end > 0 &&
+    ctx.measureText(text.slice(0, end)).width + ellipsisW > maxWidth
+  ) {
     end--;
   }
   ctx.fillText(text.slice(0, end) + ellipsis, x, y);
+}
+
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  startY: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxHeight: number
+) {
+  if (maxWidth <= 8 || !text) return;
+  const words = text.split(/(\s+)/);
+  const lines: string[] = [];
+  let current = "";
+
+  const pushWrappedToken = (token: string) => {
+    if (ctx.measureText(current + token).width <= maxWidth) {
+      current += token;
+      return;
+    }
+    if (current.trimEnd()) {
+      lines.push(current.trimEnd());
+      current = "";
+    }
+    const trimmed = token.trimStart();
+    if (ctx.measureText(trimmed).width <= maxWidth) {
+      current = trimmed;
+      return;
+    }
+    // Break unspaced long tokens (file paths, URLs, repo names) character by character
+    let chunk = "";
+    for (const ch of trimmed) {
+      if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
+        lines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk += ch;
+      }
+    }
+    current = chunk;
+  };
+
+  for (const part of words) {
+    pushWrappedToken(part);
+  }
+  if (current.trimEnd()) {
+    lines.push(current.trimEnd());
+  }
+
+  const maxLines = Math.max(1, Math.floor((maxHeight + 2) / lineHeight));
+  for (let i = 0; i < Math.min(lines.length, maxLines); i++) {
+    ctx.fillText(lines[i], x, startY + i * lineHeight);
+  }
 }
 
 function drawGlyphIcon(
@@ -75,7 +130,7 @@ function drawGlyphIcon(
   ctx.lineJoin = "round";
 
   if (kind === "ci") {
-    ctx.strokeStyle = "#ef4444";
+    ctx.strokeStyle = "#ff453a";
     ctx.beginPath();
     ctx.arc(x + 6.5, y + 6.5, 5, 0, Math.PI * 2);
     ctx.moveTo(x + 6.5, y + 4);
@@ -84,7 +139,7 @@ function drawGlyphIcon(
     ctx.lineTo(x + 6.5, y + 9.2);
     ctx.stroke();
   } else if (kind === "pr") {
-    ctx.strokeStyle = "#60a5fa";
+    ctx.strokeStyle = "#64d2ff";
     ctx.beginPath();
     ctx.arc(x + 4, y + 3.5, 1.8, 0, Math.PI * 2);
     ctx.arc(x + 4, y + 10, 1.8, 0, Math.PI * 2);
@@ -95,7 +150,7 @@ function drawGlyphIcon(
     ctx.quadraticCurveTo(x + 9.5, y + 3.5, x + 9.5, y + 8.2);
     ctx.stroke();
   } else {
-    ctx.strokeStyle = "#f59e0b";
+    ctx.strokeStyle = "#ff9f0a";
     ctx.beginPath();
     ctx.roundRect(x + 2, y + 4, 9, 6.5, 2);
     ctx.moveTo(x + 6.5, y + 1.8);
@@ -130,17 +185,22 @@ export function captureHudPanelTexture(
   ctx.clearRect(0, 0, width, height);
 
   // Measure notch anchor horizontally relative to the panel
-  let anchorLeft = 0.32;
-  let anchorRight = 0.68;
+  let anchorLeft = 0.34;
+  let anchorRight = 0.66;
   if (triggerEl) {
     const tRect = triggerEl.getBoundingClientRect();
     if (tRect.width > 10) {
-      anchorLeft = Math.max(0.08, Math.min(0.45, (tRect.left - panelRect.left) / width));
-      anchorRight = Math.min(0.92, Math.max(0.55, (tRect.right - panelRect.left) / width));
+      anchorLeft = Math.max(
+        0.1,
+        Math.min(0.45, (tRect.left - panelRect.left) / width)
+      );
+      anchorRight = Math.min(
+        0.9,
+        Math.max(0.55, (tRect.right - panelRect.left) / width)
+      );
     }
   }
 
-  // Unified Notch Visor shell background
   const visorEl = panelEl.querySelector(".hud-visor") as HTMLElement | null;
   const vRect = visorEl ? visorEl.getBoundingClientRect() : panelRect;
   const vx = vRect.left - panelRect.left;
@@ -150,40 +210,36 @@ export function captureHudPanelTexture(
 
   ctx.save();
   roundRectPath(ctx, vx + 0.5, vy + 0.5, vw - 1, vh - 1, 10, 10, 12, 12);
-  ctx.fillStyle = "#0b0d11";
+  ctx.fillStyle = "#090a0d";
   ctx.fill();
   ctx.lineWidth = 1;
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.11)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
   ctx.stroke();
   ctx.clip();
 
-  // Inner top highlight seam
-  ctx.beginPath();
-  ctx.moveTo(vx + 12, vy + 1.5);
-  ctx.lineTo(vx + vw - 12, vy + 1.5);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-  ctx.stroke();
-
-  // Optional reply dock
+  // Optional quick reply row
   const replyEl = panelEl.querySelector(".hud-reply") as HTMLElement | null;
   if (replyEl) {
     const rRect = replyEl.getBoundingClientRect();
     const rx = rRect.left - panelRect.left;
     const ry = rRect.top - panelRect.top;
-    roundRectPath(ctx, rx, ry, rRect.width, rRect.height, 7, 7, 7, 7);
-    ctx.fillStyle = "#06070a";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.13)";
+
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + rRect.height - 0.5);
+    ctx.lineTo(rx + rRect.width, ry + rRect.height - 0.5);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
     ctx.stroke();
 
-    const inputEl = replyEl.querySelector(".hud-reply-input") as HTMLInputElement | null;
+    const inputEl = replyEl.querySelector(
+      ".hud-reply-input"
+    ) as HTMLInputElement | null;
     if (inputEl) {
       const iRect = inputEl.getBoundingClientRect();
       const ix = iRect.left - panelRect.left;
       const iy = iRect.top - panelRect.top + iRect.height / 2 + 4;
       const value = inputEl.value;
       ctx.font = `400 12.5px ${FONT_SANS}`;
-      ctx.fillStyle = value ? "#f2f4f8" : "#5b6270";
+      ctx.fillStyle = value ? "#f3f4f6" : "#585d66";
       drawTruncatedText(
         ctx,
         value || inputEl.placeholder || "Message active agent...",
@@ -193,14 +249,13 @@ export function captureHudPanelTexture(
       );
     }
 
-    // Mic & Send indicators
     const iconBtns = replyEl.querySelectorAll(".hud-icon-btn");
     iconBtns.forEach((btn, idx) => {
       const bRect = btn.getBoundingClientRect();
       const bx = bRect.left - panelRect.left + bRect.width / 2;
       const by = bRect.top - panelRect.top + bRect.height / 2;
       const isRec = btn.classList.contains("is-recording");
-      ctx.strokeStyle = isRec ? "#ef4444" : "#9198a6";
+      ctx.strokeStyle = isRec ? "#ff453a" : "#8b909a";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       if (idx === 0) {
@@ -222,100 +277,109 @@ export function captureHudPanelTexture(
 
   // Feed items
   const items = panelEl.querySelectorAll(".feed-item");
-  items.forEach((item) => {
+  items.forEach((item, index) => {
     const fRect = item.getBoundingClientRect();
     if (fRect.bottom < vRect.top || fRect.top > vRect.bottom) return;
     const fx = fRect.left - panelRect.left;
     const fy = fRect.top - panelRect.top;
 
-    // Row divider
-    ctx.beginPath();
-    ctx.moveTo(fx, fy + fRect.height - 0.5);
-    ctx.lineTo(fx + fRect.width, fy + fRect.height - 0.5);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
-    ctx.stroke();
-
-    // Severity bar
-    const sevEl = item.querySelector(".feed-severity") as HTMLElement | null;
-    if (sevEl) {
-      const sRect = sevEl.getBoundingClientRect();
-      const sx = sRect.left - panelRect.left;
-      const sy = sRect.top - panelRect.top;
-      ctx.fillStyle = sevEl.classList.contains("sev-ci")
-        ? "#ef4444"
-        : sevEl.classList.contains("sev-pr")
-        ? "#3b82f6"
-        : "#f59e0b";
-      roundRectPath(ctx, sx, sy, sRect.width, sRect.height, 1.5, 1.5, 1.5, 1.5);
-      ctx.fill();
-
-      const kind = sevEl.classList.contains("sev-ci")
-        ? "ci"
-        : sevEl.classList.contains("sev-pr")
-        ? "pr"
-        : "agent";
-      drawGlyphIcon(ctx, kind, sx + 10, sy + 1);
+    if (index < items.length - 1) {
+      ctx.beginPath();
+      ctx.moveTo(fx + 12, fy + fRect.height - 0.5);
+      ctx.lineTo(fx + fRect.width - 12, fy + fRect.height - 0.5);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.stroke();
     }
 
-    // Title
+    const kindAttr = item.getAttribute("data-kind");
+    const kind: "ci" | "pr" | "agent" =
+      kindAttr === "ci" || kindAttr === "pr" ? kindAttr : "agent";
+    const glyphEl = item.querySelector(".feed-glyph") as HTMLElement | null;
+    if (glyphEl) {
+      const gRect = glyphEl.getBoundingClientRect();
+      drawGlyphIcon(
+        ctx,
+        kind,
+        gRect.left - panelRect.left,
+        gRect.top - panelRect.top
+      );
+    }
+
     const titleEl = item.querySelector(".feed-title") as HTMLElement | null;
     if (titleEl) {
       const tRect = titleEl.getBoundingClientRect();
-      ctx.font = `500 12.5px ${FONT_SANS}`;
-      ctx.fillStyle = "#f2f4f8";
-      drawTruncatedText(
+      ctx.font = `500 13px ${FONT_SANS}`;
+      ctx.fillStyle = "#f3f4f6";
+      drawWrappedText(
         ctx,
         titleEl.textContent || "",
         tRect.left - panelRect.left,
-        tRect.top - panelRect.top + 12.5,
-        tRect.width
+        tRect.top - panelRect.top + 13,
+        tRect.width,
+        17.5,
+        tRect.height
       );
     }
 
-    // Meta line
     const metaEl = item.querySelector(".feed-meta") as HTMLElement | null;
     if (metaEl) {
       const mRect = metaEl.getBoundingClientRect();
-      ctx.font = `400 10.5px ${FONT_MONO}`;
-      ctx.fillStyle = "#9198a6";
-      drawTruncatedText(
+      ctx.font = `400 11.5px ${FONT_SANS}`;
+      ctx.fillStyle = "#8b909a";
+      drawWrappedText(
         ctx,
         metaEl.textContent || "",
         mRect.left - panelRect.left,
-        mRect.top - panelRect.top + 10.5,
-        mRect.width
+        mRect.top - panelRect.top + 11.5,
+        mRect.width,
+        15.5,
+        mRect.height
       );
     }
 
-    // Action buttons
     const btns = item.querySelectorAll(".feed-btn");
     btns.forEach((btn) => {
       const bRect = btn.getBoundingClientRect();
       const bx = bRect.left - panelRect.left;
       const by = bRect.top - panelRect.top;
       const isApprove = btn.classList.contains("feed-btn-approve");
-      roundRectPath(ctx, bx + 0.5, by + 0.5, bRect.width - 1, bRect.height - 1, 5, 5, 5, 5);
-      ctx.fillStyle = isApprove ? "rgba(34, 197, 94, 0.14)" : "rgba(239, 68, 68, 0.12)";
+      roundRectPath(
+        ctx,
+        bx + 0.5,
+        by + 0.5,
+        bRect.width - 1,
+        bRect.height - 1,
+        6,
+        6,
+        6,
+        6
+      );
+      ctx.fillStyle = isApprove
+        ? "rgba(48, 209, 88, 0.14)"
+        : "rgba(255, 255, 255, 0.05)";
       ctx.fill();
       ctx.strokeStyle = isApprove
-        ? "rgba(34, 197, 94, 0.35)"
-        : "rgba(239, 68, 68, 0.35)";
+        ? "rgba(48, 209, 88, 0.30)"
+        : "rgba(255, 255, 255, 0.10)";
       ctx.stroke();
 
-      ctx.font = `500 11px ${FONT_SANS}`;
-      ctx.fillStyle = isApprove ? "#86efac" : "#fca5a5";
+      ctx.font = `500 11.5px ${FONT_SANS}`;
+      ctx.fillStyle = isApprove ? "#5de07e" : "#d1d5db";
       const label = btn.textContent || "";
       const tw = ctx.measureText(label).width;
-      ctx.fillText(label, bx + (bRect.width - tw) / 2, by + bRect.height / 2 + 3.8);
+      ctx.fillText(
+        label,
+        bx + (bRect.width - tw) / 2,
+        by + bRect.height / 2 + 4
+      );
     });
   });
 
-  // Empty state or footer
   const emptyEl = panelEl.querySelector(".feed-empty") as HTMLElement | null;
   if (emptyEl) {
     const eRect = emptyEl.getBoundingClientRect();
     ctx.font = `400 12px ${FONT_SANS}`;
-    ctx.fillStyle = "#9198a6";
+    ctx.fillStyle = "#8b909a";
     ctx.fillText(
       "No active alerts",
       eRect.left - panelRect.left + 12,
@@ -327,7 +391,7 @@ export function captureHudPanelTexture(
   if (clearBtn) {
     const cRect = clearBtn.getBoundingClientRect();
     ctx.font = `500 11px ${FONT_SANS}`;
-    ctx.fillStyle = "#9198a6";
+    ctx.fillStyle = "#8b909a";
     ctx.fillText(
       clearBtn.textContent || "Clear all",
       cRect.left - panelRect.left + 6,

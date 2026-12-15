@@ -322,6 +322,13 @@ export function GenieMeshCanvas({
       rafRef.current = requestAnimationFrame(tick);
     };
 
+    // Draw initial frame synchronously so DOM -> WebGL handoff has zero 1-frame blink
+    const { gl } = state;
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(state.uProgress, progressRef.current);
+    gl.drawArrays(gl.TRIANGLES, 0, state.vertexCount);
+
     rafRef.current = requestAnimationFrame(tick);
 
     return () => {

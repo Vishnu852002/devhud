@@ -13,8 +13,8 @@
     "windows": [
       {
         "title": "devhud",
-        "width": 360,
-        "height": 200,
+        "width": 372,
+        "height": 40,
         "decorations": false,
         "transparent": true,
         "shadow": false,
@@ -26,11 +26,11 @@
       },
       {
         "label": "settings",
-        "title": "devhud — Instrument Deck",
-        "width": 680,
-        "height": 500,
-        "minWidth": 600,
-        "minHeight": 430,
+        "title": "devhud",
+        "width": 460,
+        "height": 440,
+        "minWidth": 380,
+        "minHeight": 340,
         "visible": false,
         "resizable": true,
         "center": true
