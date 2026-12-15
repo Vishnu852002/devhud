@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+use serde::Serialize;
+use serde_json::{json, Value};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -21,6 +24,32 @@ const REPLY_HOTKEYS: [(&str, &str); 2] = [
     ("Alt+G", "hotkey-quick-reply"),
     ("Alt+V", "hotkey-voice-reply"),
 ];
+
+/// Where agents and hooks deliver events into the HUD.
+const DEVHUD_EVENT_URL: &str = "http://127.0.0.1:4789/event";
+
+/// Claude Code hook events devhud subscribes to with one HTTP hook each.
+const CLAUDE_HOOK_EVENTS: [&str; 3] = ["Stop", "Notification", "PermissionRequest"];
+
+/// Seconds a Claude hook may take before Claude Code cancels it. A localhost
+/// POST either answers at once or the HUD is not running, so this stays short.
+const CLAUDE_HOOK_TIMEOUT_SECS: u64 = 5;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HookMergeOutcome {
+    added: Vec<String>,
+    already_present: Vec<String>,
+    skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HookInstallReport {
+    path: String,
+    added: Vec<String>,
+    already_present: Vec<String>,
+    skipped: Vec<String>,
+}
 
 #[tauri::command]
 fn send_hud_reply(payload: String) {
@@ -90,6 +119,165 @@ fn focus_hud_for_reply(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::
         let _ = window.set_focus();
         let _ = show_item.set_checked(true);
     }
+}
+
+/// The matcher group devhud adds to each Claude Code hook event. An HTTP hook
+/// posts Claude's event JSON straight to the local HUD, so no shell or `curl`
+/// has to exist on the machine.
+fn devhud_hook_group() -> Value {
+    json!({
+        "matcher": "",
+        "hooks": [{
+            "type": "http",
+            "url": DEVHUD_EVENT_URL,
+            "timeout": CLAUDE_HOOK_TIMEOUT_SECS,
+        }],
+    })
+}
+
+/// True when any string inside `value` (url, command, nested hooks) points at
+/// the devhud endpoint. Used to spot a hook a previous install already added.
+fn value_mentions(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(needle),
+        Value::Array(items) => items.iter().any(|item| value_mentions(item, needle)),
+        Value::Object(map) => map.values().any(|item| value_mentions(item, needle)),
+        _ => false,
+    }
+}
+
+/// Add the devhud hooks to a parsed Claude Code settings document in place.
+///
+/// Every other key, every other hook event and every existing handler is left
+/// alone, and a second run adds nothing. An event whose current value is not an
+/// array is reported as skipped rather than overwritten, because guessing what
+/// a hand-edited value meant risks losing someone's configuration.
+fn merge_claude_hooks(settings: &mut Value) -> Result<HookMergeOutcome, String> {
+    let root = settings
+        .as_object_mut()
+        .ok_or_else(|| "Claude settings root is not a JSON object".to_string())?;
+
+    let hooks = root
+        .entry("hooks".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "\"hooks\" exists but is not a JSON object".to_string())?;
+
+    let group = devhud_hook_group();
+    let mut outcome = HookMergeOutcome::default();
+
+    for event in CLAUDE_HOOK_EVENTS {
+        match hooks.get_mut(event) {
+            None => {
+                hooks.insert(event.to_string(), json!([group.clone()]));
+                outcome.added.push(event.to_string());
+            }
+            Some(Value::Array(entries)) => {
+                if entries.iter().any(|entry| value_mentions(entry, DEVHUD_EVENT_URL)) {
+                    outcome.already_present.push(event.to_string());
+                } else {
+                    entries.push(group.clone());
+                    outcome.added.push(event.to_string());
+                }
+            }
+            Some(_) => outcome.skipped.push(event.to_string()),
+        }
+    }
+
+    Ok(outcome)
+}
+
+/// `~/.claude/settings.json`, i.e. the user-level Claude Code settings file.
+fn claude_settings_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or_else(|| "could not find the home directory".to_string())?;
+    Ok(PathBuf::from(home).join(".claude").join("settings.json"))
+}
+
+/// Read, merge and write the settings file. A missing file or empty file is
+/// created from scratch; invalid JSON is reported and never overwritten.
+fn install_claude_hook_at(path: &Path) -> Result<HookInstallReport, String> {
+    let mut settings = match std::fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => json!({}),
+        Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
+            format!(
+                "{} is not valid JSON, so it was left untouched: {err}",
+                path.display()
+            )
+        })?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(err) => {
+            return Err(format!("could not read {}: {err}", path.display()));
+        }
+    };
+
+    let outcome = merge_claude_hooks(&mut settings)?;
+    let report = HookInstallReport {
+        path: path.display().to_string(),
+        added: outcome.added,
+        already_present: outcome.already_present,
+        skipped: outcome.skipped,
+    };
+
+    if report.added.is_empty() {
+        return Ok(report);
+    }
+
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+    }
+
+    let mut pretty = serde_json::to_string_pretty(&settings)
+        .map_err(|err| format!("could not serialise the merged settings: {err}"))?;
+    pretty.push('\n');
+
+    let tmp = path.with_extension("json.devhud-tmp");
+    std::fs::write(&tmp, pretty)
+        .map_err(|err| format!("could not write {}: {err}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|err| format!("could not replace {}: {err}", path.display()))?;
+
+    Ok(report)
+}
+
+#[tauri::command]
+fn install_claude_hook() -> Result<HookInstallReport, String> {
+    install_claude_hook_at(&claude_settings_path()?)
+}
+
+/// Turn a Claude Code hook event body into the alert shape the HUD renders.
+/// Anything that is not a Claude hook event is passed through unchanged.
+fn normalize_event_payload(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let Some(event) = value.get("hook_event_name").and_then(Value::as_str) else {
+        return body.to_string();
+    };
+
+    let summary = match event {
+        "Stop" => "Claude finished responding".to_string(),
+        "Notification" => value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Claude needs attention")
+            .to_string(),
+        "PermissionRequest" => match value.get("tool_name").and_then(Value::as_str) {
+            Some(tool) => format!("Permission needed: {tool}"),
+            None => "Permission needed".to_string(),
+        },
+        other => format!("Claude: {other}"),
+    };
+
+    json!({
+        "kind": "agent",
+        "repo": "claude",
+        "summary": summary,
+        "actionable": event == "PermissionRequest",
+    })
+    .to_string()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -236,7 +424,8 @@ pub fn run() {
                             } else if let Some(body_idx) = req.find("\r\n\r\n") {
                                 let body = req[body_idx + 4..].trim();
                                 if !body.is_empty() {
-                                    let _ = app_handle.emit("hud-alert", body.to_string());
+                                    let _ = app_handle.emit("hud-alert", normalize_event_payload(body));
+                                    response_body = "{}".to_string();
                                     if let Some(win) = app_handle.get_webview_window("main") {
                                         let _ = win.show();
                                         let _ = win.set_always_on_top(true);
@@ -264,14 +453,29 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![send_hud_reply])
+        .invoke_handler(tauri::generate_handler![send_hud_reply, install_claude_hook])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::REPLY_HOTKEYS;
+    use super::*;
+
+    fn merged(settings: Value) -> Value {
+        let mut settings = settings;
+        merge_claude_hooks(&mut settings).expect("merge should succeed");
+        settings
+    }
+
+    fn devhud_hook_count(value: &Value, needle: &str) -> usize {
+        match value {
+            Value::String(text) => usize::from(text.contains(needle)),
+            Value::Array(items) => items.iter().map(|item| devhud_hook_count(item, needle)).sum(),
+            Value::Object(map) => map.values().map(|item| devhud_hook_count(item, needle)).sum(),
+            _ => 0,
+        }
+    }
 
     #[test]
     fn reply_hotkeys_parse_and_are_unique() {
@@ -291,5 +495,153 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn empty_settings_get_all_three_hooks() {
+        let settings = merged(json!({}));
+        for event in CLAUDE_HOOK_EVENTS {
+            assert_eq!(
+                devhud_hook_count(&settings["hooks"][event], DEVHUD_EVENT_URL),
+                1,
+                "{event} should hold exactly one devhud hook"
+            );
+            assert_eq!(
+                settings["hooks"][event][0]["hooks"][0]["type"],
+                json!("http")
+            );
+        }
+    }
+
+    #[test]
+    fn existing_settings_are_preserved() {
+        let original = json!({
+            "model": "opus",
+            "theme": "dark",
+            "permissions": { "allow": ["Bash(npm test)"] },
+            "hooks": {
+                "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": "notify-send done" }] }],
+                "SessionStart": [{ "matcher": "startup", "hooks": [{ "type": "command", "command": "echo hi" }] }],
+            },
+        });
+
+        let settings = merged(original.clone());
+        let mut unmerged = settings.clone();
+        let report = merge_claude_hooks(&mut unmerged).expect("second merge ok");
+
+        assert_eq!(unmerged, settings, "second merge must not change anything");
+        assert!(report.added.is_empty());
+        assert_eq!(report.already_present.len(), CLAUDE_HOOK_EVENTS.len());
+
+        assert_eq!(settings["model"], json!("opus"));
+        assert_eq!(settings["theme"], json!("dark"));
+        assert_eq!(
+            settings["permissions"],
+            json!({ "allow": ["Bash(npm test)"] })
+        );
+        assert_eq!(
+            settings["hooks"]["SessionStart"],
+            original["hooks"]["SessionStart"],
+            "unrelated hook events must survive untouched"
+        );
+        assert_eq!(
+            settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+            json!("notify-send done"),
+            "an existing Stop handler must stay first and unchanged"
+        );
+        assert_eq!(
+            devhud_hook_count(&settings["hooks"]["Stop"], DEVHUD_EVENT_URL),
+            1
+        );
+    }
+
+    #[test]
+    fn a_hand_edited_event_is_skipped_not_clobbered() {
+        let original = json!({
+            "hooks": { "Notification": "see docs/notifications.txt" },
+        });
+
+        let mut settings = original.clone();
+        let report = merge_claude_hooks(&mut settings).expect("merge ok");
+
+        assert_eq!(report.skipped, vec!["Notification".to_string()]);
+        assert_eq!(settings["hooks"]["Notification"], original["hooks"]["Notification"]);
+        assert_eq!(report.added.len(), 2);
+    }
+
+    #[test]
+    fn non_object_roots_are_rejected() {
+        let mut settings = json!(["not", "an", "object"]);
+        assert!(merge_claude_hooks(&mut settings).is_err());
+        assert_eq!(settings, json!(["not", "an", "object"]));
+    }
+
+    #[test]
+    fn install_creates_missing_file_and_is_idempotent_on_disk() {
+        let dir = std::env::temp_dir().join(format!("devhud-hook-test-{}", std::process::id()));
+        let path = dir.join(".claude").join("settings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let first = install_claude_hook_at(&path).expect("create settings");
+        assert_eq!(first.added.len(), CLAUDE_HOOK_EVENTS.len());
+        assert!(path.exists(), "the settings file should be created");
+
+        let written = std::fs::read_to_string(&path).expect("read back");
+        let parsed: Value = serde_json::from_str(&written).expect("valid JSON on disk");
+        assert_eq!(
+            devhud_hook_count(&parsed, DEVHUD_EVENT_URL),
+            CLAUDE_HOOK_EVENTS.len()
+        );
+
+        let second = install_claude_hook_at(&path).expect("second install");
+        assert!(second.added.is_empty(), "second run adds nothing");
+        assert_eq!(second.already_present.len(), CLAUDE_HOOK_EVENTS.len());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back again"),
+            written,
+            "a no-op install must not rewrite the file"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_json_on_disk_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("devhud-hook-bad-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(&path, "{ not json").expect("seed bad file");
+
+        assert!(install_claude_hook_at(&path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            "{ not json",
+            "unparseable settings must never be overwritten"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_hook_bodies_become_hud_alerts() {
+        let stop = normalize_event_payload(r#"{"hook_event_name":"Stop"}"#);
+        let stop: Value = serde_json::from_str(&stop).expect("valid alert JSON");
+        assert_eq!(stop["summary"], json!("Claude finished responding"));
+        assert_eq!(stop["actionable"], json!(false));
+
+        let permission = normalize_event_payload(
+            r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#,
+        );
+        let permission: Value = serde_json::from_str(&permission).expect("valid alert JSON");
+        assert_eq!(permission["summary"], json!("Permission needed: Bash"));
+        assert_eq!(permission["actionable"], json!(true));
+    }
+
+    #[test]
+    fn plain_agent_payloads_pass_through() {
+        let body = r#"{"kind":"ci","repo":"devhud","summary":"build red"}"#;
+        assert_eq!(normalize_event_payload(body), body);
+        assert_eq!(normalize_event_payload("not json"), "not json");
     }
 }
