@@ -26,9 +26,11 @@
       },
       {
         "label": "settings",
-        "title": "Settings",
-        "width": 620,
-        "height": 460,
+        "title": "devhud — Instrument Deck",
+        "width": 680,
+        "height": 500,
+        "minWidth": 600,
+        "minHeight": 430,
         "visible": false,
         "resizable": true,
         "center": true

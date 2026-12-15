@@ -1,4 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+} from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -14,6 +20,11 @@ import {
   Send,
 } from "lucide-react";
 import { SettingsView } from "./SettingsView";
+import { GenieMeshCanvas } from "./genie/GenieMeshCanvas";
+import {
+  captureHudPanelTexture,
+  HudTextureCapture,
+} from "./genie/hudSnapshot";
 import {
   AlertKind,
   AnimationMode,
@@ -25,6 +36,11 @@ import {
   readStoredBool,
 } from "./types";
 import "./App.css";
+
+const GENIE_OPEN_MS = 380;
+const GENIE_CLOSE_MS = 300;
+const SUBTLE_OPEN_MS = 170;
+const SUBTLE_CLOSE_MS = 130;
 
 function AlertGlyph({ kind }: { kind: AlertKind }) {
   if (kind === "ci") return <AlertCircle size={13} className="icon-ci" />;
@@ -63,9 +79,14 @@ function App() {
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<string | null>(null);
+  const [genieCapture, setGenieCapture] = useState<HudTextureCapture | null>(
+    null
+  );
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const phaseTimerRef = useRef<number | null>(null);
   const phaseRef = useRef<HudPhase>(phase);
@@ -81,6 +102,8 @@ function App() {
 
   const isVisibleSurface = phase !== "collapsed";
   const isClosing = phase === "closing";
+  const isGenieActive =
+    effectiveAnim === "liquid" && (phase === "opening" || phase === "closing");
 
   const clearPhaseTimer = () => {
     if (phaseTimerRef.current !== null) {
@@ -102,6 +125,7 @@ function App() {
     setInteractive(false);
     setReplyOpen(false);
     setListening(false);
+    setGenieCapture(null);
     invoke("set_hud_focusable", { focusable: false }).catch(() => {});
   }, []);
 
@@ -119,20 +143,35 @@ function App() {
       setListening(false);
       invoke("set_hud_focusable", { focusable: false }).catch(() => {});
     }
+
     const mode = getLiveAnimMode();
     if (mode === "none") {
+      setGenieCapture(null);
       phaseRef.current = "open";
       setPhase("open");
       return;
     }
+
     phaseRef.current = "opening";
     setPhase("opening");
-    const ms = mode === "liquid" ? 360 : 280;
-    phaseTimerRef.current = window.setTimeout(() => {
-      phaseRef.current = "open";
-      setPhase("open");
-      phaseTimerRef.current = null;
-    }, ms);
+
+    if (mode === "subtle") {
+      phaseTimerRef.current = window.setTimeout(() => {
+        phaseRef.current = "open";
+        setPhase("open");
+        phaseTimerRef.current = null;
+      }, SUBTLE_OPEN_MS + 20);
+    } else {
+      // Safety ceiling for WebGL Genie open in case rAF is throttled
+      phaseTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current === "opening") {
+          phaseRef.current = "open";
+          setPhase("open");
+          setGenieCapture(null);
+        }
+        phaseTimerRef.current = null;
+      }, GENIE_OPEN_MS + 220);
+    }
   }, []);
 
   const closeHud = useCallback(() => {
@@ -143,18 +182,65 @@ function App() {
     setInteractive(false);
     setListening(false);
     invoke("set_hud_focusable", { focusable: false }).catch(() => {});
+
     const mode = getLiveAnimMode();
     if (mode === "none") {
       finishClose();
       return;
     }
+
+    // If closing from open (not reversing mid-open), snapshot the live DOM synchronously
+    if (mode === "liquid" && curr === "open" && panelRef.current) {
+      const cap = captureHudPanelTexture(panelRef.current, triggerRef.current);
+      if (cap) {
+        setGenieCapture(cap);
+      }
+    }
+
     phaseRef.current = "closing";
     setPhase("closing");
-    const ms = mode === "liquid" ? 310 : 250;
-    phaseTimerRef.current = window.setTimeout(() => {
-      finishClose();
-    }, ms);
+
+    if (mode === "subtle") {
+      phaseTimerRef.current = window.setTimeout(() => {
+        finishClose();
+      }, SUBTLE_CLOSE_MS + 20);
+    } else {
+      phaseTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current === "closing") {
+          finishClose();
+        }
+      }, GENIE_CLOSE_MS + 220);
+    }
   }, [finishClose]);
+
+  // Capture synchronous DOM texture right before first paint when entering opening
+  useLayoutEffect(() => {
+    if (
+      effectiveAnim === "liquid" &&
+      phase === "opening" &&
+      !genieCapture &&
+      panelRef.current
+    ) {
+      const cap = captureHudPanelTexture(panelRef.current, triggerRef.current);
+      if (cap) {
+        setGenieCapture(cap);
+      }
+    }
+  }, [effectiveAnim, phase, genieCapture, alerts, replyOpen]);
+
+  const handleGenieComplete = useCallback(
+    (reached: 0 | 1) => {
+      clearPhaseTimer();
+      if (reached === 0 && phaseRef.current === "opening") {
+        phaseRef.current = "open";
+        setPhase("open");
+        setGenieCapture(null);
+      } else if (reached === 1 && phaseRef.current === "closing") {
+        finishClose();
+      }
+    },
+    [finishClose]
+  );
 
   const showToast = (label: string) => {
     setToast(label);
@@ -187,7 +273,7 @@ function App() {
         setVoiceOn(e.newValue === "true");
       } else if (e.key === "devhud.animationMode") {
         const v = e.newValue;
-        setAnimMode(v === "liquid" || v === "none" ? v : "subtle");
+        setAnimMode(v === "subtle" || v === "none" ? v : "liquid");
       }
     };
     window.addEventListener("storage", onStorage);
@@ -235,7 +321,7 @@ function App() {
         return;
       }
       const measured = rootRef.current?.scrollHeight ?? 240;
-      const height = Math.min(380, Math.max(110, Math.ceil(measured) + 4));
+      const height = Math.min(400, Math.max(120, Math.ceil(measured) + 4));
       getCurrentWindow()
         .setSize(new LogicalSize(360, height))
         .catch(() => {});
@@ -378,7 +464,14 @@ function App() {
   }, [openHud]);
 
   const handleTriggerClick = () => {
-    if (isClosing) return;
+    if (isClosing || phase === "opening") {
+      if (phase === "closing") {
+        openHud(true);
+      } else {
+        closeHud();
+      }
+      return;
+    }
     if (isVisibleSurface) {
       closeHud();
     } else {
@@ -424,17 +517,22 @@ function App() {
   const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
 
   const handlePanelAnimationEnd = () => {
+    if (effectiveAnim !== "subtle") return;
     if (phase === "opening") {
       clearPhaseTimer();
+      phaseRef.current = "open";
       setPhase("open");
     } else if (phase === "closing") {
       finishClose();
     }
   };
 
+  const showDomVisor = !isGenieActive || !genieCapture;
+
   return (
     <div ref={rootRef} className="hud-root" data-tauri-drag-region>
       <button
+        ref={triggerRef}
         type="button"
         className={`hud-trigger ${isVisibleSurface ? "is-open" : ""}`}
         onClick={handleTriggerClick}
@@ -463,105 +561,124 @@ function App() {
 
       {(isVisibleSurface || replyOpen) && (
         <div
+          ref={panelRef}
           className={`hud-panel anim-${effectiveAnim} state-${phase}`}
           onAnimationEnd={handlePanelAnimationEnd}
         >
-          {replyOpen && (
-            <form className="hud-reply" onSubmit={submitReply}>
-              <button
-                type="button"
-                className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
-                onClick={() => setListening((l) => !l)}
-                title="Toggle voice (Alt+V)"
-              >
-                <Mic size={13} />
-              </button>
-              <input
-                ref={inputRef}
-                className="hud-reply-input"
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder={
-                  listening ? "Listening..." : "Message active agent..."
-                }
-              />
-              <button type="submit" className="hud-icon-btn" title="Send">
-                <Send size={13} />
-              </button>
-            </form>
+          {isGenieActive && genieCapture && (
+            <GenieMeshCanvas
+              className="hud-genie-canvas"
+              capture={genieCapture}
+              targetProgress={phase === "closing" ? 1 : 0}
+              durationMs={phase === "closing" ? GENIE_CLOSE_MS : GENIE_OPEN_MS}
+              onComplete={handleGenieComplete}
+            />
           )}
 
-          {isVisibleSurface && (
-            <div className="hud-feed">
-              {hasAlerts ? (
-                <>
-                  {alerts.map((alert) => (
-                    <div key={alert.id} className="feed-item">
-                      <span className={`feed-severity sev-${alert.kind}`} />
-                      <AlertGlyph kind={alert.kind} />
-                      <div className="feed-body">
-                        <div className="feed-title">{alert.summary}</div>
-                        <div className="feed-meta">
-                          <span className="feed-source">{alert.repo}</span>
-                          <span className="feed-sep">·</span>
-                          <span className="feed-age">{alert.age}</span>
-                        </div>
-                        {alert.actionable && (
-                          <div className="feed-actions">
-                            <button
-                              type="button"
-                              className="feed-btn feed-btn-approve"
-                              onClick={() => handleDecision(alert, "approve")}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="feed-btn feed-btn-deny"
-                              onClick={() => handleDecision(alert, "deny")}
-                            >
-                              Deny
-                            </button>
+          <div
+            className="hud-visor"
+            style={{
+              visibility: showDomVisor ? "visible" : "hidden",
+              pointerEvents: phase === "closing" ? "none" : "auto",
+            }}
+          >
+            {replyOpen && (
+              <form className="hud-reply" onSubmit={submitReply}>
+                <button
+                  type="button"
+                  className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
+                  onClick={() => setListening((l) => !l)}
+                  title="Toggle voice (Alt+V)"
+                >
+                  <Mic size={13} />
+                </button>
+                <input
+                  ref={inputRef}
+                  className="hud-reply-input"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={
+                    listening ? "Listening..." : "Message active agent..."
+                  }
+                />
+                <button type="submit" className="hud-icon-btn" title="Send">
+                  <Send size={13} />
+                </button>
+              </form>
+            )}
+
+            {isVisibleSurface && (
+              <div className="hud-feed">
+                {hasAlerts ? (
+                  <>
+                    {alerts.map((alert) => (
+                      <div key={alert.id} className="feed-item">
+                        <span className={`feed-severity sev-${alert.kind}`} />
+                        <AlertGlyph kind={alert.kind} />
+                        <div className="feed-body">
+                          <div className="feed-title">{alert.summary}</div>
+                          <div className="feed-meta">
+                            <span className="feed-source">{alert.repo}</span>
+                            <span className="feed-sep">·</span>
+                            <span className="feed-age">{alert.age}</span>
                           </div>
-                        )}
+                          {alert.actionable && (
+                            <div className="feed-actions">
+                              <button
+                                type="button"
+                                className="feed-btn feed-btn-approve"
+                                onClick={() => handleDecision(alert, "approve")}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="feed-btn feed-btn-deny"
+                                onClick={() => handleDecision(alert, "deny")}
+                              >
+                                Deny
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="feed-dismiss"
+                          onClick={() => dismiss(alert.id)}
+                          title="Dismiss"
+                        >
+                          <X size={12} />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="feed-dismiss"
-                        onClick={() => dismiss(alert.id)}
-                        title="Dismiss"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  ))}
-                  {alerts.length > 1 && (
-                    <div className="feed-footer">
-                      <button
-                        type="button"
-                        className="feed-clear"
-                        onClick={() => setAlerts([])}
-                      >
-                        Clear all
-                      </button>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="feed-empty">
-                  <span>No active alerts</span>
-                  <button
-                    type="button"
-                    className="hud-icon-btn"
-                    onClick={resetDemo}
-                    title="Restore sample alerts"
-                  >
-                    <RotateCw size={12} />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+                    ))}
+                    {alerts.length > 1 && (
+                      <div className="feed-footer">
+                        <button
+                          type="button"
+                          className="feed-clear"
+                          onClick={() => setAlerts([])}
+                        >
+                          Clear all
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="feed-empty">
+                    <span>No active alerts</span>
+                    <button
+                      type="button"
+                      className="hud-icon-btn"
+                      onClick={resetDemo}
+                      title="Restore sample alerts"
+                    >
+                      <RotateCw size={12} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

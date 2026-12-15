@@ -17,6 +17,7 @@ export interface HudAlert {
 export interface HarnessItem {
   id: string;
   name: string;
+  transport: string;
   subtitle: string;
   snippet: string;
 }
@@ -53,25 +54,29 @@ export const HARNESS_ITEMS: HarnessItem[] = [
   {
     id: "openbot",
     name: "OpenBot",
-    subtitle: "Webhook or routine POST to 127.0.0.1:4789/event",
+    transport: "HTTP POST",
+    subtitle: "Routine or webhook event payload",
     snippet: `POST http://127.0.0.1:4789/event\n{"kind":"agent","repo":"OpenBot","summary":"<1-line status>","actionable":true}`,
   },
   {
     id: "codex",
     name: "Codex CLI",
-    subtitle: "Notify hook in ~/.codex/config.toml",
+    transport: "TOML Notify",
+    subtitle: "~/.codex/config.toml notify hook",
     snippet: `notify = ["curl", "-s", "-X", "POST", "http://127.0.0.1:4789/event", "-H", "Content-Type: application/json", "-d", "{\\"kind\\":\\"agent\\",\\"repo\\":\\"Codex CLI\\",\\"summary\\":\\"Task update\\"}"]`,
   },
   {
     id: "opencode",
     name: "OpenCode",
-    subtitle: "Post-task webhook to devhud",
+    transport: "Shell Hook",
+    subtitle: "Post-task bridge curl dispatch",
     snippet: `curl -s -X POST http://127.0.0.1:4789/event -H "Content-Type: application/json" -d '{"kind":"agent","repo":"OpenCode","summary":"Task complete"}'`,
   },
   {
     id: "cursor",
     name: "Cursor",
-    subtitle: "Agent rule notification to 127.0.0.1:4789/event",
+    transport: "Agent Rule",
+    subtitle: "Rule instruction for completion ping",
     snippet: `When a task finishes or needs approval, POST JSON to http://127.0.0.1:4789/event: {"kind":"agent","repo":"Cursor","summary":"<1-line status>","actionable":true}`,
   },
 ];
@@ -95,8 +100,8 @@ export function readStoredAnimationMode(): AnimationMode {
   try {
     const val = localStorage.getItem("devhud.animationMode");
     if (val === "liquid" || val === "none" || val === "subtle") return val;
-    return "subtle";
+    return "liquid";
   } catch {
-    return "subtle";
+    return "liquid";
   }
 }
