@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -10,6 +12,17 @@ use tauri::{
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
+static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+#[tauri::command]
+fn send_hud_reply(payload: String) {
+    if let Ok(mut q) = REPLY_QUEUE.lock() {
+        q.push_back(payload);
+        if q.len() > 32 {
+            q.pop_front();
+        }
+    }
+}
 
 fn schedule_auto_hide(app: tauri::AppHandle, show_item: CheckMenuItem<tauri::Wry>, generation: u64) {
     std::thread::spawn(move || {
@@ -83,7 +96,7 @@ pub fn run() {
             let click_through_item = CheckMenuItem::with_id(
                 app,
                 "click_through",
-                "Click-Through Mode",
+                "Ghost Mode",
                 true,
                 false,
                 None::<&str>,
@@ -171,9 +184,16 @@ pub fn run() {
                                 }
                             }
                         }
+                        let mut response_body = "ok".to_string();
                         if total > 0 {
                             let req = String::from_utf8_lossy(&buf[..total]);
-                            if let Some(body_idx) = req.find("\r\n\r\n") {
+                            if req.starts_with("GET /reply") {
+                                response_body = REPLY_QUEUE
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut q| q.pop_front())
+                                    .unwrap_or_default();
+                            } else if let Some(body_idx) = req.find("\r\n\r\n") {
                                 let body = req[body_idx + 4..].trim();
                                 if !body.is_empty() {
                                     let _ = app_handle.emit("hud-alert", body.to_string());
@@ -191,9 +211,12 @@ pub fn run() {
                                 }
                             }
                         }
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                            response_body.len(),
+                            response_body
                         );
+                        let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
                     }
                 }
@@ -201,6 +224,7 @@ pub fn run() {
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![send_hud_reply])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
