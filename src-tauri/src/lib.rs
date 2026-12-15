@@ -25,6 +25,9 @@ const REPLY_HOTKEYS: [(&str, &str); 2] = [
     ("Alt+V", "hotkey-voice-reply"),
 ];
 
+/// Tray icon id, so commands can reach the icon that `setup` created.
+const TRAY_ID: &str = "main";
+
 /// Where agents and hooks deliver events into the HUD.
 const DEVHUD_EVENT_URL: &str = "http://127.0.0.1:4789/event";
 
@@ -337,6 +340,23 @@ fn check_claude_hook_status() -> bool {
         .unwrap_or(false)
 }
 
+/// Tray tooltip text for a number of open alerts. The frontend owns the count;
+/// this is the one place that words it, so the tray never drifts out of sync.
+fn tray_tooltip(count: usize) -> String {
+    match count {
+        0 => "devhud — All clear".to_string(),
+        1 => "devhud — 1 alert".to_string(),
+        other => format!("devhud — {other} alerts"),
+    }
+}
+
+#[tauri::command]
+fn set_tray_tooltip(app: tauri::AppHandle, count: usize) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tray_tooltip(count)));
+    }
+}
+
 /// Turn a Claude Code hook event body into the alert shape the HUD renders.
 /// Anything that is not a Claude hook event is passed through unchanged.
 fn normalize_event_payload(body: &str) -> String {
@@ -424,7 +444,7 @@ pub fn run() {
             let show_item_menu = show_item.clone();
             let show_item_tray = show_item.clone();
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .tooltip("devhud — Developer HUD")
                 .show_menu_on_left_click(false)
@@ -534,7 +554,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             send_hud_reply,
             install_claude_hook,
-            check_claude_hook_status
+            check_claude_hook_status,
+            set_tray_tooltip
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -760,6 +781,24 @@ mod tests {
         let body = r#"{"kind":"ci","repo":"devhud","summary":"build red"}"#;
         assert_eq!(normalize_event_payload(body), body);
         assert_eq!(normalize_event_payload("not json"), "not json");
+    }
+
+    #[test]
+    fn tooltip_words_each_alert_count() {
+        assert_eq!(tray_tooltip(0), "devhud — All clear");
+        assert_eq!(tray_tooltip(1), "devhud — 1 alert");
+        assert_eq!(tray_tooltip(2), "devhud — 2 alerts");
+        assert_eq!(tray_tooltip(8), "devhud — 8 alerts");
+        assert_eq!(tray_tooltip(usize::MAX), format!("devhud — {} alerts", usize::MAX));
+        assert_ne!(
+            tray_tooltip(0),
+            tray_tooltip(1),
+            "all clear and one alert must read differently"
+        );
+        assert!(
+            !tray_tooltip(1).contains("alerts"),
+            "a single alert should stay singular"
+        );
     }
 
     #[test]
