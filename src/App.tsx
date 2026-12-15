@@ -286,6 +286,17 @@ function SettingsView() {
           <p className="hook-error">{hookError}</p>
         )}
       </div>
+
+      <div className="settings-card">
+        <div className="setting-row">
+          <span className="setting-info">
+            <span>
+              <strong>About</strong>
+              <small>devhud v0.1.0 · Local bridge 127.0.0.1:4789</small>
+            </span>
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -300,6 +311,7 @@ function App() {
   const [replyText, setReplyText] = useState("");
   const [listening, setListening] = useState(false);
   const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
+  const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -321,6 +333,8 @@ function App() {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "devhud.quietOn") {
         setQuietOn(e.newValue === null ? true : e.newValue === "true");
+      } else if (e.key === "devhud.voiceOn") {
+        setVoiceOn(e.newValue === "true");
       }
     };
     window.addEventListener("storage", onStorage);
@@ -381,6 +395,7 @@ function App() {
       setTimeout(() => inputRef.current?.focus(), 30);
     };
     const toggleVoiceReply = () => {
+      if (!voiceOn) return;
       setReplyOpen(true);
       setListening((prev) => !prev);
       setTimeout(() => inputRef.current?.focus(), 30);
@@ -410,7 +425,7 @@ function App() {
       unlistenQuick.then((fn) => fn()).catch(() => {});
       unlistenVoice.then((fn) => fn()).catch(() => {});
     };
-  }, [replyOpen, expanded]);
+  }, [replyOpen, expanded, voiceOn]);
 
   useEffect(() => {
     if (!listening) return;

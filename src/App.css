@@ -212,7 +212,9 @@ body,
 }
 
 .settings-root {
-  height: 100%;
+  height: 100vh;
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 16px;
   background: #121214;
   color: #f4f4f5;
@@ -530,19 +532,23 @@ body,
   align-items: center;
   gap: 4px;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: #2c2c2e;
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: #f4f4f5;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.16s ease, border-color 0.16s ease;
+  transition: background 0.14s ease, transform 0.1s ease;
 }
 
 .mac-pill-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
+  background: #3a3a3c;
+}
+
+.mac-pill-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .mac-pill-btn.primary {
