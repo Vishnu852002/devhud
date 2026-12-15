@@ -77,7 +77,7 @@ pub fn run() {
             }
 
             let show_item =
-                CheckMenuItem::with_id(app, "toggle", "Show HUD", true, false, None::<&str>)?;
+                CheckMenuItem::with_id(app, "toggle", "Show HUD", true, true, None::<&str>)?;
             let bring_front_item =
                 MenuItem::with_id(app, "bring_front", "Bring to Front", true, None::<&str>)?;
             let click_through_item = CheckMenuItem::with_id(
