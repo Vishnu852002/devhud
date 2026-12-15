@@ -13,8 +13,8 @@
     "windows": [
       {
         "title": "devhud",
-        "width": 372,
-        "height": 40,
+        "width": 128,
+        "height": 30,
         "decorations": false,
         "transparent": true,
         "shadow": false,

@@ -27,6 +27,14 @@ static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
 static VOICE_ENABLED: AtomicBool = AtomicBool::new(false);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+struct HudAnchor {
+    last_x: i32,
+    last_width: u32,
+    center_x: f64,
+}
+
+static HUD_ANCHOR: Mutex<Option<HudAnchor>> = Mutex::new(None);
+
 /// Global accelerators that open the HUD for a reply, paired with the event the
 /// frontend listens for. `Alt+G` is typed quick reply, `Alt+V` is voice reply.
 const REPLY_HOTKEYS: [(&str, &str); 2] = [
@@ -424,6 +432,87 @@ fn set_hud_focusable(app: tauri::AppHandle, focusable: bool) {
     }
 }
 
+fn compute_centered_hud_x(
+    pos_x: i32,
+    curr_w: u32,
+    new_w: u32,
+    monitor_bounds: Option<(i32, u32)>,
+    anchor: &mut Option<HudAnchor>,
+) -> i32 {
+    // Reuse the stored sub-pixel center across consecutive resizes so alternating
+    // odd/even widths never drift horizontally; recompute if the user dragged the pill.
+    let center_x = match anchor {
+        Some(prev) if prev.last_x == pos_x && prev.last_width == curr_w => prev.center_x,
+        _ => pos_x as f64 + curr_w as f64 / 2.0,
+    };
+    let mut new_x = (center_x - new_w as f64 / 2.0).round() as i32;
+    if let Some((mon_x, mon_w)) = monitor_bounds {
+        let max_x = mon_x + mon_w as i32 - new_w as i32;
+        if max_x >= mon_x {
+            new_x = new_x.clamp(mon_x, max_x);
+        }
+    }
+    *anchor = Some(HudAnchor {
+        last_x: new_x,
+        last_width: new_w,
+        center_x,
+    });
+    new_x
+}
+
+#[tauri::command]
+fn set_hud_bounds(app: tauri::AppHandle, width: f64, height: f64) {
+    if let Some(window) = app.get_webview_window("main") {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let new_w = (width.max(40.0) * scale).round().max(1.0) as u32;
+        let new_h = (height.max(20.0) * scale).round().max(1.0) as u32;
+
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            if size.width == new_w && size.height == new_h {
+                return;
+            }
+            let monitor_bounds = window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .map(|m| (m.position().x, m.size().width));
+            let new_x = if let Ok(mut guard) = HUD_ANCHOR.lock() {
+                compute_centered_hud_x(pos.x, size.width, new_w, monitor_bounds, &mut guard)
+            } else {
+                pos.x + (size.width as i32 - new_w as i32) / 2
+            };
+
+            if new_w >= size.width {
+                let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                    width: new_w,
+                    height: new_h,
+                }));
+                if new_x != pos.x {
+                    let _ = window.set_position(tauri::Position::Physical(
+                        tauri::PhysicalPosition { x: new_x, y: pos.y },
+                    ));
+                }
+            } else {
+                if new_x != pos.x {
+                    let _ = window.set_position(tauri::Position::Physical(
+                        tauri::PhysicalPosition { x: new_x, y: pos.y },
+                    ));
+                }
+                let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                    width: new_w,
+                    height: new_h,
+                }));
+            }
+            return;
+        }
+
+        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: new_w,
+            height: new_h,
+        }));
+    }
+}
+
 #[tauri::command]
 fn set_voice_enabled(enabled: bool) {
     VOICE_ENABLED.store(enabled, Ordering::Relaxed);
@@ -663,6 +752,7 @@ pub fn run() {
             set_auto_hide_paused,
             set_bridge_enabled,
             set_hud_focusable,
+            set_hud_bounds,
             set_voice_enabled,
             send_test_alert
         ])
@@ -1003,5 +1093,19 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hud_bounds_center_stays_stable_across_resizes() {
+        let mut anchor = None;
+        let x_expand = compute_centered_hud_x(900, 120, 465, Some((0, 1920)), &mut anchor);
+        assert_eq!(x_expand, 728);
+        let x_collapse =
+            compute_centered_hud_x(x_expand, 465, 120, Some((0, 1920)), &mut anchor);
+        assert_eq!(x_collapse, 900);
+
+        // A user drag changes pos_x externally, so the anchor resets to the new center.
+        let x_dragged = compute_centered_hud_x(20, 120, 465, Some((0, 1920)), &mut anchor);
+        assert_eq!(x_dragged, 0);
     }
 }

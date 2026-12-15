@@ -58,6 +58,10 @@ body,
   user-select: none;
 }
 
+.hud-root.is-collapsed {
+  padding: 0 2px 4px;
+}
+
 .hud-trigger {
   position: relative;
   z-index: 2;
@@ -147,7 +151,7 @@ body,
 .hud-panel {
   position: relative;
   width: 356px;
-  max-width: 100%;
+  flex-shrink: 0;
   margin-top: -1px;
   transform-origin: top center;
 }

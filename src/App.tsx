@@ -5,7 +5,7 @@ import {
   useRef,
   useCallback,
 } from "react";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -38,7 +38,8 @@ import {
 import "./App.css";
 
 const HUD_WINDOW_WIDTH = 372;
-const HUD_COLLAPSED_HEIGHT = 36;
+const HUD_COLLAPSED_HEIGHT = 30;
+const HUD_MIN_COLLAPSED_WIDTH = 84;
 const HUD_MIN_EXPANDED_HEIGHT = 88;
 const HUD_MAX_EXPANDED_HEIGHT = 540;
 
@@ -91,6 +92,7 @@ function App() {
   const [genieCapture, setGenieCapture] = useState<HudTextureCapture | null>(
     null
   );
+  const [viewportW, setViewportW] = useState<number>(() => window.innerWidth);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -225,14 +227,15 @@ function App() {
       effectiveAnim === "liquid" &&
       phase === "opening" &&
       !genieCapture &&
-      panelRef.current
+      panelRef.current &&
+      viewportW >= HUD_WINDOW_WIDTH - 8
     ) {
       const cap = captureHudPanelTexture(panelRef.current, triggerRef.current);
       if (cap) {
         setGenieCapture(cap);
       }
     }
-  }, [effectiveAnim, phase, genieCapture, alerts, replyOpen]);
+  }, [effectiveAnim, phase, genieCapture, alerts, replyOpen, viewportW]);
 
   const handleGenieComplete = useCallback(
     (reached: 0 | 1) => {
@@ -318,11 +321,31 @@ function App() {
   }, [isVisibleSurface, replyOpen, closeHud]);
 
   useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const hasAlerts = alerts.length > 0;
+  const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
+
+  useEffect(() => {
     const syncSize = () => {
       if (!isVisibleSurface && !replyOpen) {
-        getCurrentWindow()
-          .setSize(new LogicalSize(HUD_WINDOW_WIDTH, HUD_COLLAPSED_HEIGHT))
-          .catch(() => {});
+        const triggerEl = triggerRef.current;
+        const rect = triggerEl?.getBoundingClientRect();
+        const isTriggerExpanded = Boolean(
+          triggerEl?.matches(":hover") || triggerEl?.matches(":focus-visible")
+        );
+        const width = Math.max(
+          HUD_MIN_COLLAPSED_WIDTH,
+          Math.ceil(rect?.width ?? 104) + (isTriggerExpanded ? 6 : 20)
+        );
+        const height = Math.max(
+          HUD_COLLAPSED_HEIGHT,
+          Math.ceil(rect?.height ?? 24) + 6
+        );
+        invoke("set_hud_bounds", { width, height }).catch(() => {});
         return;
       }
       const measured = rootRef.current?.scrollHeight ?? 200;
@@ -330,8 +353,10 @@ function App() {
         HUD_MAX_EXPANDED_HEIGHT,
         Math.max(HUD_MIN_EXPANDED_HEIGHT, Math.ceil(measured) + 6)
       );
-      getCurrentWindow()
-        .setSize(new LogicalSize(HUD_WINDOW_WIDTH, height))
+      invoke("set_hud_bounds", { width: HUD_WINDOW_WIDTH, height })
+        .then(() => {
+          setViewportW(window.innerWidth);
+        })
         .catch(() => {});
     };
 
@@ -340,13 +365,17 @@ function App() {
     if (!el || typeof ResizeObserver === "undefined") {
       return () => cancelAnimationFrame(raf);
     }
-    const observer = new ResizeObserver(() => syncSize());
+    const observer = new ResizeObserver(() => {
+      if (isVisibleSurface || replyOpen) {
+        syncSize();
+      }
+    });
     observer.observe(el);
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [isVisibleSurface, replyOpen, alerts]);
+  }, [isVisibleSurface, replyOpen, alerts, toast, latestElapsed]);
 
   useEffect(() => {
     if (alerts.length === 0) return;
@@ -521,9 +550,6 @@ function App() {
     openHud(true);
   };
 
-  const hasAlerts = alerts.length > 0;
-  const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
-
   const handlePanelAnimationEnd = () => {
     if (effectiveAnim !== "subtle") return;
     if (phase === "opening") {
@@ -535,10 +561,16 @@ function App() {
     }
   };
 
-  const showDomVisor = !isGenieActive || !genieCapture;
+  const showDomVisor = !isGenieActive;
 
   return (
-    <div ref={rootRef} className="hud-root" data-tauri-drag-region>
+    <div
+      ref={rootRef}
+      className={`hud-root ${
+        !isVisibleSurface && !replyOpen ? "is-collapsed" : ""
+      }`}
+      data-tauri-drag-region
+    >
       <button
         ref={triggerRef}
         type="button"
