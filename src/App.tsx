@@ -57,10 +57,39 @@ function AlertIcon({ kind }: { kind: AlertKind }) {
   return <Bot size={14} className="icon-agent" />;
 }
 
-const AGENT_SETUP_PROMPT = `Connect yourself to devhud (http://127.0.0.1:4789/event) so you can notify me while I'm gaming.
-When you finish a task, hit an error, or need my approval, POST JSON:
-{ "kind": "agent", "repo": "<project>", "summary": "<1-line status>" }
-Keep summaries under 60 chars and only ping me when action is needed.`;
+interface HarnessItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  snippet: string;
+}
+
+const HARNESS_ITEMS: HarnessItem[] = [
+  {
+    id: "openbot",
+    name: "OpenBot",
+    subtitle: "Webhook / routine ping to 127.0.0.1:4789/event",
+    snippet: `POST http://127.0.0.1:4789/event\n{"kind":"agent","repo":"OpenBot","summary":"<1-line status>","actionable":true}`,
+  },
+  {
+    id: "codex",
+    name: "Codex CLI",
+    subtitle: "Notify hook in ~/.codex/config.toml",
+    snippet: `notify = ["curl", "-s", "-X", "POST", "http://127.0.0.1:4789/event", "-H", "Content-Type: application/json", "-d", "{\\"kind\\":\\"agent\\",\\"repo\\":\\"Codex CLI\\",\\"summary\\":\\"Task update\\"}"]`,
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    subtitle: "Plugin / post-task event to devhud",
+    snippet: `curl -s -X POST http://127.0.0.1:4789/event -H "Content-Type: application/json" -d '{"kind":"agent","repo":"OpenCode","summary":"Task complete"}'`,
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    subtitle: "Rule / MCP notification to 127.0.0.1:4789/event",
+    snippet: `When a task finishes or needs approval, POST JSON to http://127.0.0.1:4789/event: {"kind":"agent","repo":"Cursor","summary":"<1-line status>","actionable":true}`,
+  },
+];
 
 function readStoredBool(key: string, fallback: boolean): boolean {
   try {
@@ -75,7 +104,7 @@ function SettingsView() {
   const [listenerOn, setListenerOn] = useState(() => readStoredBool("devhud.listenerOn", true));
   const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
   const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [hookStatus, setHookStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
   const [hookError, setHookError] = useState<string | null>(null);
   const [testPing, setTestPing] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -101,10 +130,10 @@ function SettingsView() {
     }
   };
 
-  const copyPrompt = async () => {
-    await navigator.clipboard.writeText(AGENT_SETUP_PROMPT);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const copySnippet = async (id: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
   const connectClaude = async () => {
@@ -154,80 +183,108 @@ function SettingsView() {
       <div className="settings-card">
         <label className="setting-row">
           <span className="setting-info">
-            <Radio size={15} />
+            <Radio size={14} />
             <span>
               <strong>Local Harness Bridge</strong>
               <small>Listen on 127.0.0.1:4789/event</small>
             </span>
           </span>
-          <input type="checkbox" checked={listenerOn} onChange={(e) => updateToggle("devhud.listenerOn", setListenerOn, e.target.checked)} />
+          <span className="mac-switch">
+            <input type="checkbox" checked={listenerOn} onChange={(e) => updateToggle("devhud.listenerOn", setListenerOn, e.target.checked)} />
+            <span className="mac-switch-track" />
+          </span>
         </label>
 
         <label className="setting-row">
           <span className="setting-info">
-            <Mic size={15} />
+            <Mic size={14} />
             <span>
               <strong>Push-to-Talk Voice (Alt+V)</strong>
               <small>Speak to your active coding agent</small>
             </span>
           </span>
-          <input type="checkbox" checked={voiceOn} onChange={(e) => updateToggle("devhud.voiceOn", setVoiceOn, e.target.checked)} />
+          <span className="mac-switch">
+            <input type="checkbox" checked={voiceOn} onChange={(e) => updateToggle("devhud.voiceOn", setVoiceOn, e.target.checked)} />
+            <span className="mac-switch-track" />
+          </span>
         </label>
 
         <label className="setting-row">
           <span className="setting-info">
-            <BellOff size={15} />
+            <BellOff size={14} />
             <span>
               <strong>Quiet Mode</strong>
               <small>Hide notch when all checks are green</small>
             </span>
           </span>
-          <input type="checkbox" checked={quietOn} onChange={(e) => updateToggle("devhud.quietOn", setQuietOn, e.target.checked)} />
+          <span className="mac-switch">
+            <input type="checkbox" checked={quietOn} onChange={(e) => updateToggle("devhud.quietOn", setQuietOn, e.target.checked)} />
+            <span className="mac-switch-track" />
+          </span>
         </label>
       </div>
 
-      <div className="settings-card prompt-card">
-        <div className="prompt-top">
-          <strong>Auto-Connect Any Agent</strong>
-          <div className="prompt-actions">
+      <div className="settings-card">
+        <div className="harness-header">
+          <strong>Connect Harnesses</strong>
+          <button
+            className={`mac-pill-btn ${testPing === "sent" ? "is-connected" : testPing === "error" ? "is-error" : ""}`}
+            onClick={sendTestAlert}
+            disabled={testPing === "sending"}
+          >
+            {testPing === "sent"
+              ? "Sent ✓"
+              : testPing === "sending"
+              ? "Sending..."
+              : testPing === "error"
+              ? "Ping Failed"
+              : "Send Test Alert"}
+          </button>
+        </div>
+
+        <div className="setting-row">
+          <span className="setting-info">
+            <span>
+              <strong>Claude Code</strong>
+              <small>Auto-install Stop &amp; Notification hooks</small>
+            </span>
+          </span>
+          <button
+            className={`mac-pill-btn primary ${hookStatus === "connected" ? "is-connected" : hookStatus === "error" ? "is-error" : ""}`}
+            onClick={connectClaude}
+            disabled={hookStatus === "connecting"}
+          >
+            {hookStatus === "connected"
+              ? "Connected ✓"
+              : hookStatus === "connecting"
+              ? "Connecting..."
+              : hookStatus === "error"
+              ? "Retry"
+              : "Connect"}
+          </button>
+        </div>
+
+        {HARNESS_ITEMS.map((item) => (
+          <div key={item.id} className="setting-row">
+            <span className="setting-info">
+              <span>
+                <strong>{item.name}</strong>
+                <small>{item.subtitle}</small>
+              </span>
+            </span>
             <button
-              className={`connect-btn ${hookStatus === "connected" ? "is-connected" : hookStatus === "error" ? "is-error" : ""}`}
-              onClick={connectClaude}
-              disabled={hookStatus === "connecting"}
+              className={`mac-pill-btn ${copiedId === item.id ? "is-connected" : ""}`}
+              onClick={() => copySnippet(item.id, item.snippet)}
             >
-              {hookStatus === "connected"
-                ? "Connected ✓"
-                : hookStatus === "connecting"
-                ? "Connecting..."
-                : hookStatus === "error"
-                ? "Retry Connect"
-                : "1-Click Connect Claude Code"}
-            </button>
-            <button className="copy-btn" onClick={copyPrompt}>
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              {copied ? "Copied" : "Copy Setup Prompt"}
-            </button>
-            <button
-              className={`connect-btn ${testPing === "sent" ? "is-connected" : testPing === "error" ? "is-error" : ""}`}
-              onClick={sendTestAlert}
-              disabled={testPing === "sending"}
-            >
-              {testPing === "sent"
-                ? "Sent ✓"
-                : testPing === "sending"
-                ? "Sending..."
-                : testPing === "error"
-                ? "Ping Failed"
-                : "Send Test Alert"}
+              {copiedId === item.id ? <Check size={11} /> : <Copy size={11} />}
+              {copiedId === item.id ? "Copied ✓" : "Copy"}
             </button>
           </div>
-        </div>
+        ))}
+
         {hookStatus === "error" && hookError && (
           <p className="hook-error">{hookError}</p>
         )}
-        <p className="prompt-desc">
-          Paste this into OpenBot, Claude Code, Codex, or OpenCode—the agent will wire itself up to devhud.
-        </p>
       </div>
     </div>
   );
