@@ -19,6 +19,9 @@ static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
 /// Set by the frontend while the user is typing or hovering, so an alert never
 /// disappears from under them.
 static AUTO_HIDE_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Master switch for `POST /event`. Off means agents are acknowledged but the
+/// HUD stays quiet.
+static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Global accelerators that open the HUD for a reply, paired with the event the
@@ -365,6 +368,27 @@ fn check_claude_hook_status() -> bool {
         .unwrap_or(false)
 }
 
+/// What a `POST /event` should do. With the bridge off the event is acknowledged
+/// and dropped, so Claude hooks and agents still get a clean 200 and never hang.
+#[derive(Debug, PartialEq, Eq)]
+enum EventAction {
+    Paused,
+    Emit(String),
+}
+
+fn event_action(enabled: bool, body: &str) -> EventAction {
+    if enabled {
+        EventAction::Emit(normalize_event_payload(body))
+    } else {
+        EventAction::Paused
+    }
+}
+
+#[tauri::command]
+fn set_bridge_enabled(enabled: bool) {
+    BRIDGE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 /// Tray tooltip text for a number of open alerts. The frontend owns the count;
 /// this is the one place that words it, so the tray never drifts out of sync.
 fn tray_tooltip(count: usize) -> String {
@@ -552,20 +576,31 @@ pub fn run() {
                                 || request_line == "POST /event HTTP/1.1")
                                 && !body.is_empty()
                             {
-                                let _ =
-                                    app_handle.emit("hud-alert", normalize_event_payload(&body));
-                                response_body = "{}".to_string();
-                                if let Some(win) = app_handle.get_webview_window("main") {
-                                    let _ = win.show();
-                                    let _ = win.set_always_on_top(true);
+                                match event_action(BRIDGE_ENABLED.load(Ordering::Relaxed), &body) {
+                                    EventAction::Paused => {
+                                        // Accepted but ignored: reply with an empty
+                                        // hook result, and touch neither the window
+                                        // nor the tray.
+                                        response_body = "{}".to_string();
+                                    }
+                                    EventAction::Emit(payload) => {
+                                        let _ = app_handle.emit("hud-alert", payload);
+                                        response_body = "{}".to_string();
+                                        if let Some(win) = app_handle.get_webview_window("main")
+                                        {
+                                            let _ = win.show();
+                                            let _ = win.set_always_on_top(true);
+                                        }
+                                        let _ = show_item_http.set_checked(true);
+                                        let generation =
+                                            ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+                                        schedule_auto_hide(
+                                            app_handle.clone(),
+                                            show_item_http.clone(),
+                                            generation,
+                                        );
+                                    }
                                 }
-                                let _ = show_item_http.set_checked(true);
-                                let generation = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-                                schedule_auto_hide(
-                                    app_handle.clone(),
-                                    show_item_http.clone(),
-                                    generation,
-                                );
                             }
                         }
                         let resp = format!(
@@ -586,7 +621,8 @@ pub fn run() {
             install_claude_hook,
             check_claude_hook_status,
             set_tray_tooltip,
-            set_auto_hide_paused
+            set_auto_hide_paused,
+            set_bridge_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -812,6 +848,32 @@ mod tests {
         let body = r#"{"kind":"ci","repo":"devhud","summary":"build red"}"#;
         assert_eq!(normalize_event_payload(body), body);
         assert_eq!(normalize_event_payload("not json"), "not json");
+    }
+
+    #[test]
+    fn bridge_off_acknowledges_without_emitting() {
+        let claude_stop = r#"{"hook_event_name":"Stop"}"#;
+
+        assert_eq!(event_action(false, claude_stop), EventAction::Paused);
+        assert_eq!(
+            event_action(false, r#"{"kind":"ci","repo":"devhud"}"#),
+            EventAction::Paused,
+            "the bridge toggle must silence ordinary agent payloads too"
+        );
+
+        let EventAction::Emit(payload) = event_action(true, claude_stop) else {
+            panic!("a running bridge should emit");
+        };
+        let payload: Value = serde_json::from_str(&payload).expect("alert JSON");
+        assert_eq!(payload["summary"], json!("Claude finished responding"));
+
+        set_bridge_enabled(false);
+        assert!(!BRIDGE_ENABLED.load(Ordering::Relaxed));
+        set_bridge_enabled(true);
+        assert!(
+            BRIDGE_ENABLED.load(Ordering::Relaxed),
+            "the bridge toggle must be reversible"
+        );
     }
 
     #[test]
