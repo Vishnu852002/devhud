@@ -1,16 +1,16 @@
+use serde::Serialize;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use serde::Serialize;
-use serde_json::{json, Value};
 use tauri::{
+    Emitter, Manager,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -34,6 +34,70 @@ const CLAUDE_HOOK_EVENTS: [&str; 3] = ["Stop", "Notification", "PermissionReques
 /// Seconds a Claude hook may take before Claude Code cancels it. A localhost
 /// POST either answers at once or the HUD is not running, so this stays short.
 const CLAUDE_HOOK_TIMEOUT_SECS: u64 = 5;
+const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024;
+
+/// Accept only requests that fit in the bounded local protocol. Browsers can
+/// send a simple cross-origin POST to localhost without a CORS preflight, so
+/// reject browser-originated requests even though the listener is loopback-only.
+fn read_local_request(stream: &mut impl Read) -> std::io::Result<Option<(String, String)>> {
+    let mut bytes = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        if let Some(idx) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break idx + 4;
+        }
+        if bytes.len() >= MAX_HTTP_HEADER_BYTES {
+            return Ok(None);
+        }
+        let limit = chunk.len().min(MAX_HTTP_HEADER_BYTES - bytes.len());
+        let n = stream.read(&mut chunk[..limit])?;
+        if n == 0 {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    };
+    let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let mut lines = headers.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        return Ok(None);
+    };
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("origin") {
+                return Ok(None);
+            }
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Ok(None);
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                let Ok(length) = value.trim().parse::<usize>() else {
+                    return Ok(None);
+                };
+                if length > MAX_HTTP_BODY_BYTES {
+                    return Ok(None);
+                }
+                content_length = length;
+            }
+        }
+    }
+    let already = bytes.len() - header_end;
+    if already > content_length {
+        return Ok(None);
+    }
+    while bytes.len() - header_end < content_length {
+        let remaining = content_length - (bytes.len() - header_end);
+        let limit = remaining.min(chunk.len());
+        let n = stream.read(&mut chunk[..limit])?;
+        if n == 0 {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&bytes[header_end..]).into_owned();
+    Ok(Some((request_line.to_string(), body)))
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct HookMergeOutcome {
@@ -61,7 +125,11 @@ fn send_hud_reply(payload: String) {
     }
 }
 
-fn schedule_auto_hide(app: tauri::AppHandle, show_item: CheckMenuItem<tauri::Wry>, generation: u64) {
+fn schedule_auto_hide(
+    app: tauri::AppHandle,
+    show_item: CheckMenuItem<tauri::Wry>,
+    generation: u64,
+) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         if ALERT_GEN.load(Ordering::Relaxed) == generation {
@@ -73,11 +141,7 @@ fn schedule_auto_hide(app: tauri::AppHandle, show_item: CheckMenuItem<tauri::Wry
     });
 }
 
-fn set_hud_visible(
-    app: &tauri::AppHandle,
-    show_item: &CheckMenuItem<tauri::Wry>,
-    visible: bool,
-) {
+fn set_hud_visible(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>, visible: bool) {
     if let Some(window) = app.get_webview_window("main") {
         if visible {
             let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
@@ -173,7 +237,10 @@ fn merge_claude_hooks(settings: &mut Value) -> Result<HookMergeOutcome, String> 
                 outcome.added.push(event.to_string());
             }
             Some(Value::Array(entries)) => {
-                if entries.iter().any(|entry| value_mentions(entry, DEVHUD_EVENT_URL)) {
+                if entries
+                    .iter()
+                    .any(|entry| value_mentions(entry, DEVHUD_EVENT_URL))
+                {
                     outcome.already_present.push(event.to_string());
                 } else {
                     entries.push(group.clone());
@@ -317,9 +384,11 @@ pub fn run() {
                         height: 200,
                     });
                     let x = (screen_size.width as i32 - win_size.width as i32) / 2;
-                    let _ = window.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition { x, y: 0 },
-                    ));
+                    let _ =
+                        window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                            x,
+                            y: 0,
+                        }));
                 }
             }
 
@@ -398,15 +467,15 @@ pub fn run() {
             let show_item_hotkeys = show_item.clone();
             for (accelerator, event_name) in REPLY_HOTKEYS {
                 let show_item_hotkey = show_item_hotkeys.clone();
-                if let Err(err) = app
-                    .global_shortcut()
-                    .on_shortcut(accelerator, move |app, _shortcut, event| {
-                        if event.state() != ShortcutState::Pressed {
-                            return;
-                        }
-                        focus_hud_for_reply(app, &show_item_hotkey);
-                        let _ = app.emit(event_name, ());
-                    })
+                if let Err(err) =
+                    app.global_shortcut()
+                        .on_shortcut(accelerator, move |app, _shortcut, event| {
+                            if event.state() != ShortcutState::Pressed {
+                                return;
+                            }
+                            focus_hud_for_reply(app, &show_item_hotkey);
+                            let _ = app.emit(event_name, ());
+                        })
                 {
                     eprintln!("[devhud] could not register {accelerator}: {err}");
                 }
@@ -418,49 +487,35 @@ pub fn run() {
                 if let Ok(listener) = TcpListener::bind("127.0.0.1:4789") {
                     for stream in listener.incoming().flatten() {
                         let mut stream = stream;
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-                        let mut buf = [0u8; 4096];
-                        let mut total = 0;
-                        while total < buf.len() {
-                            match stream.read(&mut buf[total..]) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    total += n;
-                                    let s = String::from_utf8_lossy(&buf[..total]);
-                                    if let Some(idx) = s.find("\r\n\r\n") {
-                                        if !s[idx + 4..].trim().is_empty() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                         let mut response_body = "ok".to_string();
-                        if total > 0 {
-                            let req = String::from_utf8_lossy(&buf[..total]);
-                            if req.starts_with("GET /reply") {
+                        if let Ok(Some((request_line, body))) = read_local_request(&mut stream) {
+                            if request_line == "GET /reply HTTP/1.0"
+                                || request_line == "GET /reply HTTP/1.1"
+                            {
                                 response_body = REPLY_QUEUE
                                     .lock()
                                     .ok()
                                     .and_then(|mut q| q.pop_front())
                                     .unwrap_or_default();
-                            } else if let Some(body_idx) = req.find("\r\n\r\n") {
-                                let body = req[body_idx + 4..].trim();
-                                if !body.is_empty() {
-                                    let _ = app_handle.emit("hud-alert", normalize_event_payload(body));
-                                    response_body = "{}".to_string();
-                                    if let Some(win) = app_handle.get_webview_window("main") {
-                                        let _ = win.show();
-                                        let _ = win.set_always_on_top(true);
-                                    }
-                                    let _ = show_item_http.set_checked(true);
-                                    let generation = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-                                    schedule_auto_hide(
-                                        app_handle.clone(),
-                                        show_item_http.clone(),
-                                        generation,
-                                    );
+                            } else if (request_line == "POST /event HTTP/1.0"
+                                || request_line == "POST /event HTTP/1.1")
+                                && !body.is_empty()
+                            {
+                                let _ =
+                                    app_handle.emit("hud-alert", normalize_event_payload(&body));
+                                response_body = "{}".to_string();
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.set_always_on_top(true);
                                 }
+                                let _ = show_item_http.set_checked(true);
+                                let generation = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+                                schedule_auto_hide(
+                                    app_handle.clone(),
+                                    show_item_http.clone(),
+                                    generation,
+                                );
                             }
                         }
                         let resp = format!(
@@ -488,6 +543,33 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn local_http_parser_requires_bounded_body_and_no_browser_origin() {
+        let request =
+            b"POST /event HTTP/1.1\r\nHost: 127.0.0.1:4789\r\nContent-Length: 2\r\n\r\n{}";
+        let parsed = read_local_request(&mut Cursor::new(request)).expect("read request");
+        assert_eq!(parsed, Some(("POST /event HTTP/1.1".into(), "{}".into())));
+
+        let browser_request = b"POST /event HTTP/1.1\r\nOrigin: https://attacker.example\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            read_local_request(&mut Cursor::new(browser_request)).unwrap(),
+            None
+        );
+
+        let oversized = format!(
+            "POST /event HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_HTTP_BODY_BYTES + 1
+        );
+        assert_eq!(
+            read_local_request(&mut Cursor::new(oversized)).unwrap(),
+            None
+        );
+
+        let chunked = b"POST /event HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(read_local_request(&mut Cursor::new(chunked)).unwrap(), None);
+    }
 
     fn merged(settings: Value) -> Value {
         let mut settings = settings;
@@ -498,8 +580,14 @@ mod tests {
     fn devhud_hook_count(value: &Value, needle: &str) -> usize {
         match value {
             Value::String(text) => usize::from(text.contains(needle)),
-            Value::Array(items) => items.iter().map(|item| devhud_hook_count(item, needle)).sum(),
-            Value::Object(map) => map.values().map(|item| devhud_hook_count(item, needle)).sum(),
+            Value::Array(items) => items
+                .iter()
+                .map(|item| devhud_hook_count(item, needle))
+                .sum(),
+            Value::Object(map) => map
+                .values()
+                .map(|item| devhud_hook_count(item, needle))
+                .sum(),
             _ => 0,
         }
     }
@@ -567,8 +655,7 @@ mod tests {
             json!({ "allow": ["Bash(npm test)"] })
         );
         assert_eq!(
-            settings["hooks"]["SessionStart"],
-            original["hooks"]["SessionStart"],
+            settings["hooks"]["SessionStart"], original["hooks"]["SessionStart"],
             "unrelated hook events must survive untouched"
         );
         assert_eq!(
@@ -592,7 +679,10 @@ mod tests {
         let report = merge_claude_hooks(&mut settings).expect("merge ok");
 
         assert_eq!(report.skipped, vec!["Notification".to_string()]);
-        assert_eq!(settings["hooks"]["Notification"], original["hooks"]["Notification"]);
+        assert_eq!(
+            settings["hooks"]["Notification"],
+            original["hooks"]["Notification"]
+        );
         assert_eq!(report.added.len(), 2);
     }
 

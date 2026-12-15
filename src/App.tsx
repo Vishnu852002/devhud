@@ -83,7 +83,7 @@ function SettingsView() {
   useEffect(() => {
     invoke<boolean>("check_claude_hook_status")
       .then((installed) => {
-        if (installed) setHookStatus("connected");
+        if (installed) setHookStatus((current) => current === "idle" ? "connected" : current);
       })
       .catch(() => {});
   }, []);
@@ -388,7 +388,7 @@ function App() {
       try {
         const data = JSON.parse(event.payload);
         const next: HudAlert = {
-          id: String(Date.now()),
+          id: crypto.randomUUID(),
           kind: data.kind === "ci" || data.kind === "pr" ? data.kind : "agent",
           repo: String(data.repo || "agent"),
           summary: String(data.summary || "Update"),
