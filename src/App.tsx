@@ -244,8 +244,21 @@ function App() {
   const [listening, setListening] = useState(false);
   const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
   const [now, setNow] = useState(Date.now());
+  const [toast, setToast] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (label: string) => {
+    setToast(label);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 1500);
+  };
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -427,6 +440,7 @@ function App() {
     invoke("send_hud_reply", {
       payload: JSON.stringify({ type: "decision", decision, id: alert.id, repo: alert.repo }),
     }).catch(() => {});
+    showToast(decision === "approve" ? "Approved ✓" : "Denied ✕");
     dismiss(alert.id);
   };
 
@@ -437,6 +451,7 @@ function App() {
     invoke("send_hud_reply", {
       payload: JSON.stringify({ type: "message", text }),
     }).catch(() => {});
+    showToast("Sent ✓");
     setReplyText("");
     setReplyOpen(false);
     setListening(false);
@@ -458,8 +473,8 @@ function App() {
         title={expanded ? "Collapse HUD" : "Expand alerts"}
       >
         <span className={`status-dot ${hasAlerts ? "dot-alert" : "dot-ok"}`} />
-        <span className="island-label">
-          {hasAlerts ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : "devhud"}
+        <span className={`island-label ${toast ? "is-toast" : ""}`}>
+          {toast ?? (hasAlerts ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : "devhud")}
         </span>
         {hasAlerts && <span className="notch-timer">{latestElapsed}</span>}
         {expanded ? <ChevronUp size={12} className="chev" /> : <ChevronDown size={12} className="chev" />}
