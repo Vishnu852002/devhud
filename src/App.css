@@ -1,9 +1,10 @@
 :root {
-  font-family: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
   font-size: 12px;
   color: #f4f4f5;
   background: transparent;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
 
 * {
@@ -35,11 +36,11 @@ body,
   gap: 6px;
   padding: 4px 14px 5px;
   border-radius: 0 0 14px 14px;
-  background: rgba(10, 10, 12, 0.96);
+  background: rgba(0, 0, 0, 0.96);
   backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-top: none;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.65);
   cursor: pointer;
   transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
     padding 0.25s cubic-bezier(0.22, 1, 0.36, 1),
@@ -47,8 +48,8 @@ body,
 }
 
 .island-notch:hover {
-  background: rgba(18, 20, 26, 0.96);
-  transform: scale(1.03);
+  background: rgba(10, 10, 12, 0.98);
+  transform: scale(1.02);
 }
 
 .island-notch.is-expanded {
@@ -98,12 +99,12 @@ body,
   gap: 4px;
   padding: 5px;
   border-radius: 18px;
-  background: rgba(10, 10, 12, 0.92);
+  background: rgba(10, 10, 12, 0.96);
   backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 12px 32px rgba(0, 0, 0, 0.6);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 32px rgba(0, 0, 0, 0.65);
   animation: islandDrop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -489,4 +490,105 @@ body,
 .clear-all-btn:hover {
   color: #f4f4f5;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.mac-switch {
+  position: relative;
+  display: inline-block;
+  width: 30px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.mac-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.mac-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mac-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mac-switch input:checked + .mac-switch-track {
+  background: #30d158;
+}
+
+.mac-switch input:checked + .mac-switch-track::after {
+  transform: translateX(13px);
+}
+
+.harness-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: #f4f4f5;
+}
+
+.mac-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.mac-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mac-pill-btn.primary {
+  background: #0a84ff;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.mac-pill-btn.primary:hover:not(:disabled) {
+  background: #0070e0;
+}
+
+.mac-pill-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.mac-pill-btn.is-connected {
+  background: rgba(48, 209, 88, 0.18);
+  border-color: rgba(48, 209, 88, 0.4);
+  color: #86efac;
+}
+
+.mac-pill-btn.is-error {
+  background: rgba(255, 69, 58, 0.18);
+  border-color: rgba(255, 69, 58, 0.4);
+  color: #fca5a5;
 }
