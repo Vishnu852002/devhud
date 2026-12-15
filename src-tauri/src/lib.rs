@@ -6,17 +6,28 @@ use tauri::{
 };
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
-static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(true);
 
-fn toggle_hud(app: &tauri::AppHandle) {
+fn set_hud_visible(
+    app: &tauri::AppHandle,
+    show_item: &CheckMenuItem<tauri::Wry>,
+    visible: bool,
+) {
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
-        } else {
-            let _ = window.set_always_on_top(ALWAYS_ON_TOP.load(Ordering::Relaxed));
+        if visible {
             let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
             let _ = window.show();
+            let _ = window.set_always_on_top(true);
+        } else {
+            let _ = window.hide();
         }
+        let _ = show_item.set_checked(visible);
+    }
+}
+
+fn toggle_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let currently_visible = window.is_visible().unwrap_or(false);
+        set_hud_visible(app, show_item, !currently_visible);
     }
 }
 
@@ -39,25 +50,36 @@ pub fn run() {
                 }
             }
 
-            let toggle_item = MenuItem::with_id(app, "toggle", "Show / Hide HUD", true, None::<&str>)?;
-            let click_through_item =
-                CheckMenuItem::with_id(app, "click_through", "Click-Through Mode", true, false, None::<&str>)?;
-            let always_top_item =
-                CheckMenuItem::with_id(app, "always_top", "Always on Top", true, true, None::<&str>)?;
+            let show_item =
+                CheckMenuItem::with_id(app, "toggle", "Show HUD", true, false, None::<&str>)?;
+            let pin_top_item =
+                MenuItem::with_id(app, "pin_top", "Pin to Top", true, None::<&str>)?;
+            let click_through_item = CheckMenuItem::with_id(
+                app,
+                "click_through",
+                "Click-Through Mode",
+                true,
+                false,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit devhud", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
-                &[&toggle_item, &click_through_item, &always_top_item, &sep, &quit_item],
+                &[&show_item, &pin_top_item, &click_through_item, &sep, &quit_item],
             )?;
+
+            let show_item_menu = show_item.clone();
+            let show_item_tray = show_item.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("devhud — Developer HUD")
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "toggle" => toggle_hud(app),
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "toggle" => toggle_hud(app, &show_item_menu),
+                    "pin_top" => set_hud_visible(app, &show_item_menu, true),
                     "click_through" => {
                         let next = !CLICK_THROUGH.load(Ordering::Relaxed);
                         CLICK_THROUGH.store(next, Ordering::Relaxed);
@@ -65,24 +87,17 @@ pub fn run() {
                             let _ = window.set_ignore_cursor_events(next);
                         }
                     }
-                    "always_top" => {
-                        let next = !ALWAYS_ON_TOP.load(Ordering::Relaxed);
-                        ALWAYS_ON_TOP.store(next, Ordering::Relaxed);
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.set_always_on_top(next);
-                        }
-                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(move |tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
-                        toggle_hud(tray.app_handle());
+                        toggle_hud(tray.app_handle(), &show_item_tray);
                     }
                 });
 
