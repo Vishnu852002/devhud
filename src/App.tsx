@@ -254,6 +254,10 @@ function App() {
   }, []);
 
   useEffect(() => {
+    invoke("set_tray_tooltip", { count: alerts.length }).catch(() => {});
+  }, [alerts.length]);
+
+  useEffect(() => {
     const win = getCurrentWindow();
     if (quietOn && alerts.length === 0 && !replyOpen && !expanded) {
       win.hide().catch(() => {});
