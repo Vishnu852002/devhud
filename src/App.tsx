@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff } from "lucide-react";
 import "./App.css";
 
@@ -127,6 +128,28 @@ function App() {
   }
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    const unlisten = listen<string>("hud-alert", (event) => {
+      try {
+        const data = JSON.parse(event.payload);
+        const next: HudAlert = {
+          id: String(Date.now()),
+          kind: data.kind === "ci" || data.kind === "pr" ? data.kind : "agent",
+          repo: String(data.repo || "agent"),
+          summary: String(data.summary || "Update"),
+          age: "now",
+        };
+        setAlerts((prev) => [next, ...prev].slice(0, 8));
+        setExpanded(true);
+      } catch {
+        // ignore malformed payload
+      }
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
 
   const dismiss = (id: string) => {
     setAlerts((prev) => prev.filter((a) => a.id !== id));

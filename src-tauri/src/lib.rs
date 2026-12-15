@@ -1,8 +1,10 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Emitter, Manager,
 };
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
@@ -131,6 +133,33 @@ pub fn run() {
             }
 
             tray_builder.build(app)?;
+
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Ok(listener) = TcpListener::bind("127.0.0.1:4789") {
+                    for stream in listener.incoming().flatten() {
+                        let mut stream = stream;
+                        let mut buf = [0u8; 4096];
+                        if let Ok(n) = stream.read(&mut buf) {
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            if let Some(body_idx) = req.find("\r\n\r\n") {
+                                let body = req[body_idx + 4..].trim();
+                                if !body.is_empty() {
+                                    let _ = app_handle.emit("hud-alert", body.to_string());
+                                    if let Some(win) = app_handle.get_webview_window("main") {
+                                        let _ = win.show();
+                                        let _ = win.set_always_on_top(true);
+                                    }
+                                }
+                            }
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                            );
+                        }
+                    }
+                }
+            });
+
             Ok(())
         })
         .run(tauri::generate_context!())
