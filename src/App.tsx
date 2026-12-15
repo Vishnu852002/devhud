@@ -1,322 +1,160 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle, GitPullRequest, Bot, X, RotateCw, ChevronDown, ChevronUp, Copy, Check, Mic, Radio, BellOff, Send } from "lucide-react";
+import {
+  AlertCircle,
+  GitPullRequest,
+  Bot,
+  X,
+  RotateCw,
+  ChevronDown,
+  ChevronUp,
+  Mic,
+  Send,
+} from "lucide-react";
+import { SettingsView } from "./SettingsView";
+import {
+  AlertKind,
+  AnimationMode,
+  HudAlert,
+  HudPhase,
+  INITIAL_ALERTS,
+  formatElapsed,
+  readStoredAnimationMode,
+  readStoredBool,
+} from "./types";
 import "./App.css";
 
-type AlertKind = "ci" | "pr" | "agent";
-
-interface HudAlert {
-  id: string;
-  kind: AlertKind;
-  repo: string;
-  summary: string;
-  age: string;
-  createdAt: number;
-  actionable?: boolean;
+function AlertGlyph({ kind }: { kind: AlertKind }) {
+  if (kind === "ci") return <AlertCircle size={13} className="icon-ci" />;
+  if (kind === "pr") return <GitPullRequest size={13} className="icon-pr" />;
+  return <Bot size={13} className="icon-agent" />;
 }
 
-const INITIAL_ALERTS: HudAlert[] = [
-  {
-    id: "1",
-    kind: "ci",
-    repo: "Vishnu852002/maindomain",
-    summary: "Tests failed: auth.test.ts:42",
-    age: "1m",
-    createdAt: Date.now() - 60_000,
-  },
-  {
-    id: "2",
-    kind: "pr",
-    repo: "Vishnu852002/devhud",
-    summary: "PR #12: Review requested",
-    age: "4m",
-    createdAt: Date.now() - 240_000,
-  },
-  {
-    id: "3",
-    kind: "agent",
-    repo: "Dev (OpenBot)",
-    summary: "Waiting: approve deploy",
-    age: "now",
-    createdAt: Date.now(),
-    actionable: true,
-  },
-];
-
-function formatElapsed(ms: number): string {
-  const secs = Math.max(0, Math.floor(ms / 1000));
-  if (secs < 60) return `${secs}s`;
-  return `${Math.floor(secs / 60)}m`;
-}
-
-function AlertIcon({ kind }: { kind: AlertKind }) {
-  if (kind === "ci") return <AlertCircle size={14} className="icon-ci" />;
-  if (kind === "pr") return <GitPullRequest size={14} className="icon-pr" />;
-  return <Bot size={14} className="icon-agent" />;
-}
-
-interface HarnessItem {
-  id: string;
-  name: string;
-  subtitle: string;
-  snippet: string;
-}
-
-const HARNESS_ITEMS: HarnessItem[] = [
-  {
-    id: "openbot",
-    name: "OpenBot",
-    subtitle: "Webhook / routine ping to 127.0.0.1:4789/event",
-    snippet: `POST http://127.0.0.1:4789/event\n{"kind":"agent","repo":"OpenBot","summary":"<1-line status>","actionable":true}`,
-  },
-  {
-    id: "codex",
-    name: "Codex CLI",
-    subtitle: "Notify hook in ~/.codex/config.toml",
-    snippet: `notify = ["curl", "-s", "-X", "POST", "http://127.0.0.1:4789/event", "-H", "Content-Type: application/json", "-d", "{\\"kind\\":\\"agent\\",\\"repo\\":\\"Codex CLI\\",\\"summary\\":\\"Task update\\"}"]`,
-  },
-  {
-    id: "opencode",
-    name: "OpenCode",
-    subtitle: "Plugin / post-task event to devhud",
-    snippet: `curl -s -X POST http://127.0.0.1:4789/event -H "Content-Type: application/json" -d '{"kind":"agent","repo":"OpenCode","summary":"Task complete"}'`,
-  },
-  {
-    id: "cursor",
-    name: "Cursor",
-    subtitle: "Rule / MCP notification to 127.0.0.1:4789/event",
-    snippet: `When a task finishes or needs approval, POST JSON to http://127.0.0.1:4789/event: {"kind":"agent","repo":"Cursor","summary":"<1-line status>","actionable":true}`,
-  },
-];
-
-function readStoredBool(key: string, fallback: boolean): boolean {
+function prefersReducedMotion(): boolean {
   try {
-    const val = localStorage.getItem(key);
-    return val === null ? fallback : val === "true";
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
-    return fallback;
+    return false;
   }
-}
-
-function SettingsView() {
-  const [listenerOn, setListenerOn] = useState(() => readStoredBool("devhud.listenerOn", true));
-  const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
-  const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [hookStatus, setHookStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
-  const [hookError, setHookError] = useState<string | null>(null);
-  const [testPing, setTestPing] = useState<"idle" | "sending" | "sent" | "error">("idle");
-
-  useEffect(() => {
-    invoke("set_bridge_enabled", { enabled: listenerOn }).catch(() => {});
-  }, [listenerOn]);
-
-  useEffect(() => {
-    invoke<boolean>("check_claude_hook_status")
-      .then((installed) => {
-        if (installed) setHookStatus((current) => current === "idle" ? "connected" : current);
-      })
-      .catch(() => {});
-  }, []);
-
-  const updateToggle = (key: string, setter: (v: boolean) => void, value: boolean) => {
-    setter(value);
-    try {
-      localStorage.setItem(key, String(value));
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const copySnippet = async (id: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
-  };
-
-  const connectClaude = async () => {
-    setHookStatus("connecting");
-    setHookError(null);
-    try {
-      await invoke("install_claude_hook");
-      setHookStatus("connected");
-    } catch (err) {
-      setHookStatus("error");
-      setHookError(err instanceof Error ? err.message : String(err || "Failed to install hook"));
-    }
-  };
-
-  const sendTestAlert = async () => {
-    setTestPing("sending");
-    try {
-      const res = await fetch("http://127.0.0.1:4789/event", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kind: "agent",
-          repo: "devhud",
-          summary: "Test alert: approve action",
-          actionable: true,
-        }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setTestPing("sent");
-      setTimeout(() => setTestPing("idle"), 1800);
-    } catch {
-      setTestPing("error");
-      setTimeout(() => setTestPing("idle"), 2000);
-    }
-  };
-
-  return (
-    <div className="settings-root">
-      <div className="settings-header">
-        <span className="dot-ok status-dot" />
-        <div>
-          <h1>devhud</h1>
-          <p>Lightweight developer HUD for gaming</p>
-        </div>
-      </div>
-
-      <div className="settings-card">
-        <label className="setting-row">
-          <span className="setting-info">
-            <Radio size={14} />
-            <span>
-              <strong>Local Harness Bridge</strong>
-              <small>Listen on 127.0.0.1:4789/event</small>
-            </span>
-          </span>
-          <span className="mac-switch">
-            <input type="checkbox" checked={listenerOn} onChange={(e) => updateToggle("devhud.listenerOn", setListenerOn, e.target.checked)} />
-            <span className="mac-switch-track" />
-          </span>
-        </label>
-
-        <label className="setting-row">
-          <span className="setting-info">
-            <Mic size={14} />
-            <span>
-              <strong>Push-to-Talk Voice (Alt+V)</strong>
-              <small>Speak to your active coding agent</small>
-            </span>
-          </span>
-          <span className="mac-switch">
-            <input type="checkbox" checked={voiceOn} onChange={(e) => updateToggle("devhud.voiceOn", setVoiceOn, e.target.checked)} />
-            <span className="mac-switch-track" />
-          </span>
-        </label>
-
-        <label className="setting-row">
-          <span className="setting-info">
-            <BellOff size={14} />
-            <span>
-              <strong>Quiet Mode</strong>
-              <small>Hide notch when all checks are green</small>
-            </span>
-          </span>
-          <span className="mac-switch">
-            <input type="checkbox" checked={quietOn} onChange={(e) => updateToggle("devhud.quietOn", setQuietOn, e.target.checked)} />
-            <span className="mac-switch-track" />
-          </span>
-        </label>
-      </div>
-
-      <div className="settings-card">
-        <div className="harness-header">
-          <strong>Connect Harnesses</strong>
-          <button
-            className={`mac-pill-btn ${testPing === "sent" ? "is-connected" : testPing === "error" ? "is-error" : ""}`}
-            onClick={sendTestAlert}
-            disabled={testPing === "sending"}
-          >
-            {testPing === "sent"
-              ? "Sent ✓"
-              : testPing === "sending"
-              ? "Sending..."
-              : testPing === "error"
-              ? "Ping Failed"
-              : "Send Test Alert"}
-          </button>
-        </div>
-
-        <div className="setting-row">
-          <span className="setting-info">
-            <span>
-              <strong>Claude Code</strong>
-              <small>Auto-install Stop &amp; Notification hooks</small>
-            </span>
-          </span>
-          <button
-            className={`mac-pill-btn primary ${hookStatus === "connected" ? "is-connected" : hookStatus === "error" ? "is-error" : ""}`}
-            onClick={connectClaude}
-            disabled={hookStatus === "connecting"}
-          >
-            {hookStatus === "connected"
-              ? "Connected ✓"
-              : hookStatus === "connecting"
-              ? "Connecting..."
-              : hookStatus === "error"
-              ? "Retry"
-              : "Connect"}
-          </button>
-        </div>
-
-        {HARNESS_ITEMS.map((item) => (
-          <div key={item.id} className="setting-row">
-            <span className="setting-info">
-              <span>
-                <strong>{item.name}</strong>
-                <small>{item.subtitle}</small>
-              </span>
-            </span>
-            <button
-              className={`mac-pill-btn ${copiedId === item.id ? "is-connected" : ""}`}
-              onClick={() => copySnippet(item.id, item.snippet)}
-            >
-              {copiedId === item.id ? <Check size={11} /> : <Copy size={11} />}
-              {copiedId === item.id ? "Copied ✓" : "Copy"}
-            </button>
-          </div>
-        ))}
-
-        {hookStatus === "error" && hookError && (
-          <p className="hook-error">{hookError}</p>
-        )}
-      </div>
-
-      <div className="settings-card">
-        <div className="setting-row">
-          <span className="setting-info">
-            <span>
-              <strong>About</strong>
-              <small>devhud v0.1.0 · Local bridge 127.0.0.1:4789</small>
-            </span>
-          </span>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function App() {
   if (getCurrentWindow().label === "settings") {
     return <SettingsView />;
   }
+
   const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
-  const [expanded, setExpanded] = useState(false);
+  const [phase, setPhase] = useState<HudPhase>("collapsed");
+  const [interactive, setInteractive] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [listening, setListening] = useState(false);
-  const [quietOn, setQuietOn] = useState(() => readStoredBool("devhud.quietOn", true));
-  const [voiceOn, setVoiceOn] = useState(() => readStoredBool("devhud.voiceOn", false));
+  const [quietOn, setQuietOn] = useState(() =>
+    readStoredBool("devhud.quietOn", true)
+  );
+  const [voiceOn, setVoiceOn] = useState(() =>
+    readStoredBool("devhud.voiceOn", false)
+  );
+  const [animMode, setAnimMode] = useState<AnimationMode>(
+    readStoredAnimationMode
+  );
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<string | null>(null);
+
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const phaseTimerRef = useRef<number | null>(null);
+  const phaseRef = useRef<HudPhase>(phase);
+  const animModeRef = useRef<AnimationMode>(animMode);
+  const interactiveRef = useRef<boolean>(interactive);
+
+  phaseRef.current = phase;
+  animModeRef.current = animMode;
+  interactiveRef.current = interactive;
+
+  const effectiveAnim: AnimationMode =
+    animMode === "none" || reducedMotion ? "none" : animMode;
+
+  const isVisibleSurface = phase !== "collapsed";
+  const isClosing = phase === "closing";
+
+  const clearPhaseTimer = () => {
+    if (phaseTimerRef.current !== null) {
+      window.clearTimeout(phaseTimerRef.current);
+      phaseTimerRef.current = null;
+    }
+  };
+
+  const getLiveAnimMode = (): AnimationMode =>
+    animModeRef.current === "none" || prefersReducedMotion()
+      ? "none"
+      : animModeRef.current;
+
+  const finishClose = useCallback(() => {
+    clearPhaseTimer();
+    phaseRef.current = "collapsed";
+    interactiveRef.current = false;
+    setPhase("collapsed");
+    setInteractive(false);
+    setReplyOpen(false);
+    setListening(false);
+    invoke("set_hud_focusable", { focusable: false }).catch(() => {});
+  }, []);
+
+  const openHud = useCallback((interactiveFocus: boolean) => {
+    const wasClosing = phaseRef.current === "closing";
+    clearPhaseTimer();
+    if (interactiveFocus) {
+      interactiveRef.current = true;
+      setInteractive(true);
+      invoke("set_hud_focusable", { focusable: true }).catch(() => {});
+    } else if (wasClosing) {
+      interactiveRef.current = false;
+      setInteractive(false);
+      setReplyOpen(false);
+      setListening(false);
+      invoke("set_hud_focusable", { focusable: false }).catch(() => {});
+    }
+    const mode = getLiveAnimMode();
+    if (mode === "none") {
+      phaseRef.current = "open";
+      setPhase("open");
+      return;
+    }
+    phaseRef.current = "opening";
+    setPhase("opening");
+    const ms = mode === "liquid" ? 360 : 280;
+    phaseTimerRef.current = window.setTimeout(() => {
+      phaseRef.current = "open";
+      setPhase("open");
+      phaseTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  const closeHud = useCallback(() => {
+    const curr = phaseRef.current;
+    if (curr === "collapsed" || curr === "closing") return;
+    clearPhaseTimer();
+    interactiveRef.current = false;
+    setInteractive(false);
+    setListening(false);
+    invoke("set_hud_focusable", { focusable: false }).catch(() => {});
+    const mode = getLiveAnimMode();
+    if (mode === "none") {
+      finishClose();
+      return;
+    }
+    phaseRef.current = "closing";
+    setPhase("closing");
+    const ms = mode === "liquid" ? 310 : 250;
+    phaseTimerRef.current = window.setTimeout(() => {
+      finishClose();
+    }, ms);
+  }, [finishClose]);
 
   const showToast = (label: string) => {
     setToast(label);
@@ -330,11 +168,26 @@ function App() {
   };
 
   useEffect(() => {
+    invoke("set_voice_enabled", { enabled: voiceOn }).catch(() => {});
+  }, [voiceOn]);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "devhud.quietOn") {
         setQuietOn(e.newValue === null ? true : e.newValue === "true");
       } else if (e.key === "devhud.voiceOn") {
         setVoiceOn(e.newValue === "true");
+      } else if (e.key === "devhud.animationMode") {
+        const v = e.newValue;
+        setAnimMode(v === "liquid" || v === "none" ? v : "subtle");
       }
     };
     window.addEventListener("storage", onStorage);
@@ -346,27 +199,46 @@ function App() {
   }, [alerts.length]);
 
   useEffect(() => {
-    invoke("set_auto_hide_paused", { paused: expanded || replyOpen }).catch(() => {});
-  }, [expanded, replyOpen]);
+    invoke("set_auto_hide_paused", {
+      paused: interactive || replyOpen,
+    }).catch(() => {});
+  }, [interactive, replyOpen]);
 
   useEffect(() => {
     const win = getCurrentWindow();
-    if (quietOn && alerts.length === 0 && !replyOpen && !expanded) {
+    if (quietOn && alerts.length === 0 && !replyOpen && !isVisibleSurface) {
       win.hide().catch(() => {});
     } else {
       win.show().catch(() => {});
     }
-  }, [quietOn, alerts.length, replyOpen, expanded]);
+  }, [quietOn, alerts.length, replyOpen, isVisibleSurface]);
+
+  // Outside-click dismissal when the HUD is open and interactive
+  useEffect(() => {
+    if (!isVisibleSurface && !replyOpen) return;
+    const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (!focused && interactiveRef.current) {
+        closeHud();
+      }
+    });
+    return () => {
+      unlisten.then((fn) => fn()).catch(() => {});
+    };
+  }, [isVisibleSurface, replyOpen, closeHud]);
 
   useEffect(() => {
     const syncSize = () => {
-      if (!expanded && !replyOpen) {
-        getCurrentWindow().setSize(new LogicalSize(300, 44)).catch(() => {});
+      if (!isVisibleSurface && !replyOpen) {
+        getCurrentWindow()
+          .setSize(new LogicalSize(360, 40))
+          .catch(() => {});
         return;
       }
-      const measured = rootRef.current?.scrollHeight ?? (expanded ? 200 : 84);
-      const height = Math.min(320, Math.max(expanded ? 120 : 84, Math.ceil(measured)));
-      getCurrentWindow().setSize(new LogicalSize(300, height)).catch(() => {});
+      const measured = rootRef.current?.scrollHeight ?? 240;
+      const height = Math.min(380, Math.max(110, Math.ceil(measured) + 4));
+      getCurrentWindow()
+        .setSize(new LogicalSize(360, height))
+        .catch(() => {});
     };
 
     const raf = requestAnimationFrame(syncSize);
@@ -380,7 +252,7 @@ function App() {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [expanded, replyOpen, alerts]);
+  }, [isVisibleSurface, replyOpen, alerts]);
 
   useEffect(() => {
     if (alerts.length === 0) return;
@@ -392,13 +264,15 @@ function App() {
     const openQuickReply = () => {
       setReplyOpen(true);
       setListening(false);
-      setTimeout(() => inputRef.current?.focus(), 30);
+      openHud(true);
+      setTimeout(() => inputRef.current?.focus(), 40);
     };
     const toggleVoiceReply = () => {
       if (!voiceOn) return;
       setReplyOpen(true);
       setListening((prev) => !prev);
-      setTimeout(() => inputRef.current?.focus(), 30);
+      openHud(true);
+      setTimeout(() => inputRef.current?.focus(), 40);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -408,11 +282,8 @@ function App() {
       } else if (e.altKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
         toggleVoiceReply();
-      } else if (e.key === "Escape" && replyOpen) {
-        setReplyOpen(false);
-        setListening(false);
-      } else if (e.key === "Escape" && expanded) {
-        setExpanded(false);
+      } else if (e.key === "Escape" && (isVisibleSurface || replyOpen)) {
+        closeHud();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -425,7 +296,7 @@ function App() {
       unlistenQuick.then((fn) => fn()).catch(() => {});
       unlistenVoice.then((fn) => fn()).catch(() => {});
     };
-  }, [replyOpen, expanded, voiceOn]);
+  }, [isVisibleSurface, replyOpen, voiceOn, openHud, closeHud]);
 
   useEffect(() => {
     if (!listening) return;
@@ -433,7 +304,9 @@ function App() {
       continuous: boolean;
       interimResults: boolean;
       lang: string;
-      onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onresult:
+        | ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+        | null;
       onerror: (() => void) | null;
       onend: (() => void) | null;
       start: () => void;
@@ -494,15 +367,24 @@ function App() {
           actionable: Boolean(data.actionable),
         };
         setAlerts((prev) => [next, ...prev].slice(0, 8));
-        setExpanded(true);
+        openHud(false);
       } catch {
         // ignore malformed payload
       }
     });
     return () => {
-      unlisten.then((fn) => fn());
+      unlisten.then((fn) => fn()).catch(() => {});
     };
-  }, []);
+  }, [openHud]);
+
+  const handleTriggerClick = () => {
+    if (isClosing) return;
+    if (isVisibleSurface) {
+      closeHud();
+    } else {
+      openHud(true);
+    }
+  };
 
   const dismiss = (id: string) => {
     setAlerts((prev) => prev.filter((a) => a.id !== id));
@@ -510,9 +392,14 @@ function App() {
 
   const handleDecision = (alert: HudAlert, decision: "approve" | "deny") => {
     invoke("send_hud_reply", {
-      payload: JSON.stringify({ type: "decision", decision, id: alert.id, repo: alert.repo }),
+      payload: JSON.stringify({
+        type: "decision",
+        decision,
+        id: alert.id,
+        repo: alert.repo,
+      }),
     }).catch(() => {});
-    showToast(decision === "approve" ? "Approved ✓" : "Denied ✕");
+    showToast(decision === "approve" ? "Approved" : "Denied");
     dismiss(alert.id);
   };
 
@@ -523,105 +410,156 @@ function App() {
     invoke("send_hud_reply", {
       payload: JSON.stringify({ type: "message", text }),
     }).catch(() => {});
-    showToast("Sent ✓");
+    showToast("Sent");
     setReplyText("");
-    setReplyOpen(false);
-    setListening(false);
+    closeHud();
   };
 
   const resetDemo = () => {
     setAlerts(INITIAL_ALERTS);
-    setExpanded(true);
+    openHud(true);
   };
 
   const hasAlerts = alerts.length > 0;
   const latestElapsed = hasAlerts ? formatElapsed(now - alerts[0].createdAt) : "";
 
+  const handlePanelAnimationEnd = () => {
+    if (phase === "opening") {
+      clearPhaseTimer();
+      setPhase("open");
+    } else if (phase === "closing") {
+      finishClose();
+    }
+  };
+
   return (
-    <div ref={rootRef} className="island-root" data-tauri-drag-region>
-      <div
-        className={`island-notch ${expanded ? "is-expanded" : ""} ${hasAlerts ? "has-alerts" : ""}`}
-        onClick={() => setExpanded((e) => !e)}
-        title={expanded ? "Collapse HUD" : "Expand alerts"}
+    <div ref={rootRef} className="hud-root" data-tauri-drag-region>
+      <button
+        type="button"
+        className={`hud-trigger ${isVisibleSurface ? "is-open" : ""}`}
+        onClick={handleTriggerClick}
+        title={isVisibleSurface ? "Collapse HUD" : "Open activity feed"}
       >
-        <span className={`status-dot ${hasAlerts ? "dot-alert" : "dot-ok"}`} />
-        <span className={`island-label ${toast ? "is-toast" : ""}`}>
-          {toast ?? (hasAlerts ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : "devhud")}
+        <span
+          className={`hud-dot ${
+            toast ? "is-ok" : hasAlerts ? "is-alert" : "is-ok"
+          }`}
+        />
+        <span className={`hud-trigger-label ${toast ? "is-toast" : ""}`}>
+          {toast ??
+            (hasAlerts
+              ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}`
+              : "All clear")}
         </span>
-        {hasAlerts && <span className="notch-timer">{latestElapsed}</span>}
-        {expanded ? <ChevronUp size={12} className="chev" /> : <ChevronDown size={12} className="chev" />}
-      </div>
+        {hasAlerts && !toast && (
+          <span className="hud-timer">{latestElapsed}</span>
+        )}
+        {isVisibleSurface ? (
+          <ChevronUp size={12} className="hud-chev" />
+        ) : (
+          <ChevronDown size={12} className="hud-chev" />
+        )}
+      </button>
 
-      {replyOpen && (
-        <form className="quick-reply-bar" onSubmit={submitReply}>
-          <button
-            type="button"
-            className={`mic-btn ${listening ? "is-listening" : ""}`}
-            onClick={() => setListening((l) => !l)}
-            title="Toggle voice (Alt+V)"
-          >
-            <Mic size={12} />
-          </button>
-          <input
-            ref={inputRef}
-            className="quick-reply-input"
-            value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
-            placeholder={listening ? "Listening..." : "Reply to active agent..."}
-          />
-          <button type="submit" className="send-btn" title="Send">
-            <Send size={12} />
-          </button>
-        </form>
-      )}
+      {(isVisibleSurface || replyOpen) && (
+        <div
+          className={`hud-panel anim-${effectiveAnim} state-${phase}`}
+          onAnimationEnd={handlePanelAnimationEnd}
+        >
+          {replyOpen && (
+            <form className="hud-reply" onSubmit={submitReply}>
+              <button
+                type="button"
+                className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
+                onClick={() => setListening((l) => !l)}
+                title="Toggle voice (Alt+V)"
+              >
+                <Mic size={13} />
+              </button>
+              <input
+                ref={inputRef}
+                className="hud-reply-input"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder={
+                  listening ? "Listening..." : "Message active agent..."
+                }
+              />
+              <button type="submit" className="hud-icon-btn" title="Send">
+                <Send size={13} />
+              </button>
+            </form>
+          )}
 
-      {expanded && (
-        <div className="island-drawer">
-          {hasAlerts ? (
-            <>
-              {alerts.map((alert) => (
-                <div key={alert.id} className={`hud-pill kind-${alert.kind}`}>
-                  <AlertIcon kind={alert.kind} />
-                  <div className="pill-body">
-                    <div className="pill-top">
-                      <span className="pill-repo">{alert.repo}</span>
-                      <span className="pill-age">{alert.age}</span>
-                    </div>
-                    <div className="pill-summary">{alert.summary}</div>
-                    {alert.actionable && (
-                      <div className="pill-actions">
-                        <button className="act-btn act-approve" onClick={() => handleDecision(alert, "approve")}>
-                          Approve
-                        </button>
-                        <button className="act-btn act-deny" onClick={() => handleDecision(alert, "deny")}>
-                          Deny
-                        </button>
+          {isVisibleSurface && (
+            <div className="hud-feed">
+              {hasAlerts ? (
+                <>
+                  {alerts.map((alert) => (
+                    <div key={alert.id} className="feed-item">
+                      <span className={`feed-severity sev-${alert.kind}`} />
+                      <AlertGlyph kind={alert.kind} />
+                      <div className="feed-body">
+                        <div className="feed-title">{alert.summary}</div>
+                        <div className="feed-meta">
+                          <span className="feed-source">{alert.repo}</span>
+                          <span className="feed-sep">·</span>
+                          <span className="feed-age">{alert.age}</span>
+                        </div>
+                        {alert.actionable && (
+                          <div className="feed-actions">
+                            <button
+                              type="button"
+                              className="feed-btn feed-btn-approve"
+                              onClick={() => handleDecision(alert, "approve")}
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              className="feed-btn feed-btn-deny"
+                              onClick={() => handleDecision(alert, "deny")}
+                            >
+                              Deny
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                      <button
+                        type="button"
+                        className="feed-dismiss"
+                        onClick={() => dismiss(alert.id)}
+                        title="Dismiss"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  {alerts.length > 1 && (
+                    <div className="feed-footer">
+                      <button
+                        type="button"
+                        className="feed-clear"
+                        onClick={() => setAlerts([])}
+                      >
+                        Clear all
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="feed-empty">
+                  <span>No active alerts</span>
                   <button
-                    className="pill-dismiss"
-                    onClick={() => dismiss(alert.id)}
-                    title="Dismiss"
+                    type="button"
+                    className="hud-icon-btn"
+                    onClick={resetDemo}
+                    title="Restore sample alerts"
                   >
-                    <X size={12} />
-                  </button>
-                </div>
-              ))}
-              {alerts.length > 1 && (
-                <div className="drawer-footer">
-                  <button className="clear-all-btn" onClick={() => setAlerts([])}>
-                    Clear all
+                    <RotateCw size={12} />
                   </button>
                 </div>
               )}
-            </>
-          ) : (
-            <div className="empty-pill">
-              <span>All clear</span>
-              <button className="ctrl-btn" onClick={resetDemo} title="Reset demo alerts">
-                <RotateCw size={12} />
-              </button>
             </div>
           )}
         </div>

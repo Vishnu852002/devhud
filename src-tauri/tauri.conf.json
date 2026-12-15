@@ -13,7 +13,7 @@
     "windows": [
       {
         "title": "devhud",
-        "width": 300,
+        "width": 360,
         "height": 200,
         "decorations": false,
         "transparent": true,
@@ -26,9 +26,9 @@
       },
       {
         "label": "settings",
-        "title": "devhud Settings",
-        "width": 460,
-        "height": 420,
+        "title": "Settings",
+        "width": 620,
+        "height": 460,
         "visible": false,
         "resizable": true,
         "center": true

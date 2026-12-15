@@ -22,6 +22,9 @@ static AUTO_HIDE_PAUSED: AtomicBool = AtomicBool::new(false);
 /// Master switch for `POST /event`. Off means agents are acknowledged but the
 /// HUD stays quiet.
 static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
+/// Mirrors the Settings `Push-to-Talk Voice` toggle so the global `Alt+V`
+/// shortcut never steals focus when voice input is turned off.
+static VOICE_ENABLED: AtomicBool = AtomicBool::new(false);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Global accelerators that open the HUD for a reply, paired with the event the
@@ -411,6 +414,37 @@ fn set_auto_hide_paused(paused: bool) {
     AUTO_HIDE_PAUSED.store(paused, Ordering::Relaxed);
 }
 
+#[tauri::command]
+fn set_hud_focusable(app: tauri::AppHandle, focusable: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_focusable(focusable);
+        if focusable {
+            let _ = window.set_focus();
+        }
+    }
+}
+
+#[tauri::command]
+fn set_voice_enabled(enabled: bool) {
+    VOICE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn send_test_alert(app: tauri::AppHandle) {
+    let payload = json!({
+        "kind": "agent",
+        "repo": "devhud",
+        "summary": "Test alert: approve action",
+        "actionable": true,
+    })
+    .to_string();
+    let _ = app.emit("hud-alert", payload);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+    }
+}
+
 /// Turn a Claude Code hook event body into the alert shape the HUD renders.
 /// Anything that is not a Claude hook event is passed through unchanged.
 fn normalize_event_payload(body: &str) -> String {
@@ -547,6 +581,11 @@ pub fn run() {
                             if event.state() != ShortcutState::Pressed {
                                 return;
                             }
+                            if event_name == "hotkey-voice-reply"
+                                && !VOICE_ENABLED.load(Ordering::Relaxed)
+                            {
+                                return;
+                            }
                             focus_hud_for_reply(app, &show_item_hotkey);
                             let _ = app.emit(event_name, ());
                         })
@@ -622,7 +661,10 @@ pub fn run() {
             check_claude_hook_status,
             set_tray_tooltip,
             set_auto_hide_paused,
-            set_bridge_enabled
+            set_bridge_enabled,
+            set_hud_focusable,
+            set_voice_enabled,
+            send_test_alert
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
