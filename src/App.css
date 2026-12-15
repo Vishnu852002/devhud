@@ -63,13 +63,11 @@ body,
 }
 
 .dot-ok {
-  background: #22c55e;
-  box-shadow: 0 0 6px #22c55e;
+  background: #30d158;
 }
 
 .dot-alert {
-  background: #f59e0b;
-  box-shadow: 0 0 8px #f59e0b;
+  background: #ff9f0a;
 }
 
 .island-label {
@@ -215,13 +213,12 @@ body,
 
 .settings-root {
   height: 100%;
-  padding: 18px;
-  background: rgba(10, 10, 12, 0.94);
-  backdrop-filter: blur(28px) saturate(180%);
+  padding: 16px;
+  background: #121214;
   color: #f4f4f5;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .settings-header {
@@ -241,13 +238,11 @@ body,
 }
 
 .settings-card {
-  background: rgba(18, 20, 26, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 8px 24px rgba(0, 0, 0, 0.4);
-  border-radius: 12px;
-  padding: 6px 12px;
+  background: #1c1c1e;
+  border: none;
+  box-shadow: none;
+  border-radius: 10px;
+  padding: 2px 12px;
   display: flex;
   flex-direction: column;
 }
@@ -278,13 +273,13 @@ body,
 }
 
 .setting-info strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
 .setting-info small {
-  font-size: 10.5px;
-  color: #71717a;
+  font-size: 11px;
+  color: #8e8e93;
 }
 
 .prompt-card {
@@ -385,22 +380,6 @@ body,
 .island-notch {
   position: relative;
   overflow: hidden;
-}
-
-.notch-progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: linear-gradient(90deg, #38bdf8, #818cf8);
-  opacity: 0.85;
-  animation: pulse-bar 2.2s ease-in-out infinite;
-}
-
-@keyframes pulse-bar {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 0.95; }
 }
 
 .quick-reply-bar {

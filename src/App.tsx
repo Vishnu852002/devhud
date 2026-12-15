@@ -535,7 +535,6 @@ function App() {
         </span>
         {hasAlerts && <span className="notch-timer">{latestElapsed}</span>}
         {expanded ? <ChevronUp size={12} className="chev" /> : <ChevronDown size={12} className="chev" />}
-        {hasAlerts && <span className="notch-progress" />}
       </div>
 
       {replyOpen && (
