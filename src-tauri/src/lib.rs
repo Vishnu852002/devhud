@@ -247,6 +247,29 @@ fn install_claude_hook() -> Result<HookInstallReport, String> {
     install_claude_hook_at(&claude_settings_path()?)
 }
 
+/// True when the hooks section already points at the devhud endpoint, so the UI
+/// can show "connected" instead of offering the one-click install again.
+fn settings_have_devhud_hook(settings: &Value) -> bool {
+    settings
+        .get("hooks")
+        .is_some_and(|hooks| value_mentions(hooks, DEVHUD_EVENT_URL))
+}
+
+/// A missing, unreadable or unparseable settings file counts as "not connected".
+fn check_claude_hook_status_at(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .is_some_and(|settings| settings_have_devhud_hook(&settings))
+}
+
+#[tauri::command]
+fn check_claude_hook_status() -> bool {
+    claude_settings_path()
+        .map(|path| check_claude_hook_status_at(&path))
+        .unwrap_or(false)
+}
+
 /// Turn a Claude Code hook event body into the alert shape the HUD renders.
 /// Anything that is not a Claude hook event is passed through unchanged.
 fn normalize_event_payload(body: &str) -> String {
@@ -453,7 +476,11 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![send_hud_reply, install_claude_hook])
+        .invoke_handler(tauri::generate_handler![
+            send_hud_reply,
+            install_claude_hook,
+            check_claude_hook_status
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -643,5 +670,55 @@ mod tests {
         let body = r#"{"kind":"ci","repo":"devhud","summary":"build red"}"#;
         assert_eq!(normalize_event_payload(body), body);
         assert_eq!(normalize_event_payload("not json"), "not json");
+    }
+
+    #[test]
+    fn hook_status_reflects_the_settings_file() {
+        let dir = std::env::temp_dir().join(format!("devhud-hook-status-{}", std::process::id()));
+        let path = dir.join(".claude").join("settings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !check_claude_hook_status_at(&path),
+            "a missing settings file is not connected"
+        );
+
+        install_claude_hook_at(&path).expect("install hook");
+        assert!(
+            check_claude_hook_status_at(&path),
+            "a freshly installed hook should report connected"
+        );
+
+        let unrelated = dir.join("unrelated.json");
+        std::fs::write(
+            &unrelated,
+            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo hi" }] }] } })
+                .to_string(),
+        )
+        .expect("seed unrelated settings");
+        assert!(
+            !check_claude_hook_status_at(&unrelated),
+            "other hooks alone are not a devhud connection"
+        );
+
+        let elsewhere = dir.join("elsewhere.json");
+        std::fs::write(
+            &elsewhere,
+            json!({ "permissions": { "allow": [DEVHUD_EVENT_URL] } }).to_string(),
+        )
+        .expect("seed misplaced url");
+        assert!(
+            !check_claude_hook_status_at(&elsewhere),
+            "the url outside the hooks section does not count"
+        );
+
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "{ not json").expect("seed broken settings");
+        assert!(
+            !check_claude_hook_status_at(&broken),
+            "unparseable settings report not connected"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
