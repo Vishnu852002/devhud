@@ -6,6 +6,8 @@ import { Copy, Check, ChevronRight, ChevronDown } from "lucide-react";
 import {
   AnimationMode,
   HARNESS_ITEMS,
+  HarnessStatusItem,
+  UNIVERSAL_SETUP_PROMPT,
   readStoredBool,
   readStoredAnimationMode,
 } from "./types";
@@ -74,10 +76,13 @@ export function SettingsView() {
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedHarness, setExpandedHarness] = useState<string | null>(null);
-  const [hookStatus, setHookStatus] = useState<
-    "idle" | "connecting" | "connected" | "error"
-  >("idle");
-  const [hookError, setHookError] = useState<string | null>(null);
+  const [harnessStatuses, setHarnessStatuses] = useState<
+    Record<string, HarnessStatusItem>
+  >({});
+  const [connectingHarness, setConnectingHarness] = useState<string | null>(
+    null
+  );
+  const [expandedAuto, setExpandedAuto] = useState<string | null>(null);
   const [testPing, setTestPing] = useState<
     "idle" | "sending" | "sent" | "error"
   >("idle");
@@ -91,11 +96,11 @@ export function SettingsView() {
   }, [voiceOn]);
 
   useEffect(() => {
-    invoke<boolean>("check_claude_hook_status")
-      .then((installed) => {
-        if (installed) {
-          setHookStatus((curr) => (curr === "idle" ? "connected" : curr));
-        }
+    invoke<HarnessStatusItem[]>("check_harness_statuses")
+      .then((items) => {
+        const map: Record<string, HarnessStatusItem> = {};
+        for (const item of items) map[item.id] = item;
+        setHarnessStatuses(map);
       })
       .catch(() => {});
     isEnabled()
@@ -159,17 +164,18 @@ export function SettingsView() {
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
-  const connectClaude = async () => {
-    setHookStatus("connecting");
-    setHookError(null);
+  const connectHarness = async (id: string) => {
+    setConnectingHarness(id);
     try {
-      await invoke("install_claude_hook");
-      setHookStatus("connected");
-    } catch (err) {
-      setHookStatus("error");
-      setHookError(
-        err instanceof Error ? err.message : String(err || "Install failed")
-      );
+      await invoke<string>("install_harness_hook", { harness: id });
+      setHarnessStatuses((prev) => ({
+        ...prev,
+        [id]: { id, installed: true, connected: true },
+      }));
+    } catch {
+      // keep existing status on error
+    } finally {
+      setConnectingHarness(null);
     }
   };
 
@@ -348,40 +354,109 @@ export function SettingsView() {
         {tab === "integrations" && (
           <div className="st-stack">
             <section className="st-section">
-              <h2 className="st-section-label">Claude Code</h2>
+              <h2 className="st-section-label">Supported tools</h2>
               <div className="st-group">
-                <div className="st-row">
-                  <div className="st-row-text">
-                    <div className="st-row-title">Automatic hooks</div>
-                    <div className="st-row-sub">
-                      Updates ~/.claude/settings.json
+                {[
+                  {
+                    id: "claude",
+                    name: "Claude Code",
+                    subtitle: "CLI & ~/.claude/settings.json",
+                  },
+                  {
+                    id: "codex",
+                    name: "Codex",
+                    subtitle: "CLI & ~/.codex/config.toml",
+                  },
+                  {
+                    id: "opencode",
+                    name: "OpenCode",
+                    subtitle: "CLI & ~/.config/opencode/opencode.json",
+                  },
+                ].map((tool) => {
+                  const st = harnessStatuses[tool.id];
+                  const installed = st?.installed ?? false;
+                  const connected = st?.connected ?? false;
+                  const isConnecting = connectingHarness === tool.id;
+                  const isOpen = expandedAuto === tool.id;
+                  return (
+                    <div key={tool.id} className="st-acc-item">
+                      <div className="st-row st-acc-row">
+                        <button
+                          type="button"
+                          className="st-acc-trigger"
+                          aria-expanded={isOpen}
+                          onClick={() =>
+                            setExpandedAuto((curr) =>
+                              curr === tool.id ? null : tool.id
+                            )
+                          }
+                        >
+                          {isOpen ? (
+                            <ChevronDown size={14} className="st-chev" />
+                          ) : (
+                            <ChevronRight size={14} className="st-chev" />
+                          )}
+                          <span className="st-row-text">
+                            <span className="st-row-title">{tool.name}</span>
+                            <span className="st-row-sub">{tool.subtitle}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`st-btn ${
+                            connected
+                              ? "is-ok"
+                              : installed
+                              ? "st-btn-primary"
+                              : ""
+                          }`}
+                          onClick={() => connectHarness(tool.id)}
+                          disabled={!installed || connected || isConnecting}
+                        >
+                          {connected
+                            ? "Connected"
+                            : isConnecting
+                            ? "Connecting..."
+                            : installed
+                            ? "Connect"
+                            : "Not installed"}
+                        </button>
+                      </div>
+                      {isOpen && (
+                        <div className="st-acc-body">
+                          <pre className="st-snippet">
+                            {UNIVERSAL_SETUP_PROMPT}
+                          </pre>
+                          <div style={{ marginTop: "6px", textAlign: "right" }}>
+                            <button
+                              type="button"
+                              className={`st-btn ${
+                                copiedId === `manual-${tool.id}` ? "is-ok" : ""
+                              }`}
+                              onClick={() =>
+                                copySnippet(
+                                  `manual-${tool.id}`,
+                                  UNIVERSAL_SETUP_PROMPT
+                                )
+                              }
+                            >
+                              {copiedId === `manual-${tool.id}` ? (
+                                <>
+                                  <Check size={12} /> Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={12} /> Copy manual prompt
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={`st-btn ${
-                      hookStatus === "connected"
-                        ? "is-ok"
-                        : hookStatus === "error"
-                        ? "is-err"
-                        : "st-btn-primary"
-                    }`}
-                    onClick={connectClaude}
-                    disabled={hookStatus === "connecting"}
-                  >
-                    {hookStatus === "connected"
-                      ? "Connected"
-                      : hookStatus === "connecting"
-                      ? "Connecting..."
-                      : hookStatus === "error"
-                      ? "Retry"
-                      : "Connect"}
-                  </button>
-                </div>
+                  );
+                })}
               </div>
-              {hookStatus === "error" && hookError && (
-                <p className="st-error">{hookError}</p>
-              )}
             </section>
 
             <section className="st-section">
