@@ -13,7 +13,6 @@ import {
   GitPullRequest,
   Bot,
   X,
-  RotateCw,
   ChevronDown,
   ChevronUp,
   Mic,
@@ -30,7 +29,7 @@ import {
   AnimationMode,
   HudAlert,
   HudPhase,
-  INITIAL_ALERTS,
+  MAX_QUEUE,
   formatElapsed,
   readStoredAnimationMode,
   readStoredBool,
@@ -40,8 +39,10 @@ import "./App.css";
 const HUD_WINDOW_WIDTH = 372;
 const HUD_COLLAPSED_HEIGHT = 30;
 const HUD_MIN_COLLAPSED_WIDTH = 84;
-const HUD_MIN_EXPANDED_HEIGHT = 88;
-const HUD_MAX_EXPANDED_HEIGHT = 540;
+const HUD_MIN_EXPANDED_HEIGHT = 56;
+const HUD_MAX_EXPANDED_HEIGHT = 560;
+/** Rows shown before older activity moves behind "Show earlier". */
+const FEED_PREVIEW_COUNT = 5;
 
 const GENIE_OPEN_MS = 380;
 const GENIE_CLOSE_MS = 300;
@@ -66,20 +67,38 @@ function prefersReducedMotion(): boolean {
   }
 }
 
+/** Keep the queue bounded without ever discarding an unresolved approval. */
+function capQueue(list: HudAlert[]): HudAlert[] {
+  if (list.length <= MAX_QUEUE) return list;
+  const out = [...list];
+  for (let i = out.length - 1; i >= 0 && out.length > MAX_QUEUE; i--) {
+    if (!out[i].actionable) out.splice(i, 1);
+  }
+  return out;
+}
+
+function alertFromPayload(data: Record<string, unknown>): HudAlert {
+  return {
+    id: crypto.randomUUID(),
+    kind: data.kind === "ci" || data.kind === "pr" ? data.kind : "agent",
+    repo: String(data.repo || "agent"),
+    summary: String(data.summary || "Update"),
+    createdAt: Date.now(),
+    actionable: Boolean(data.actionable),
+  };
+}
+
 function App() {
   if (getCurrentWindow().label === "settings") {
     return <SettingsView />;
   }
 
-  const [alerts, setAlerts] = useState<HudAlert[]>(INITIAL_ALERTS);
+  const [alerts, setAlerts] = useState<HudAlert[]>([]);
   const [phase, setPhase] = useState<HudPhase>("collapsed");
   const [interactive, setInteractive] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [listening, setListening] = useState(false);
-  const [quietOn, setQuietOn] = useState(() =>
-    readStoredBool("devhud.quietOn", true)
-  );
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
@@ -93,6 +112,7 @@ function App() {
     null
   );
   const [viewportW, setViewportW] = useState<number>(() => window.innerWidth);
+  const [showAllActivity, setShowAllActivity] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -103,18 +123,25 @@ function App() {
   const phaseRef = useRef<HudPhase>(phase);
   const animModeRef = useRef<AnimationMode>(animMode);
   const interactiveRef = useRef<boolean>(interactive);
+  const replyOpenRef = useRef(replyOpen);
+  const replyTextRef = useRef(replyText);
 
   phaseRef.current = phase;
   animModeRef.current = animMode;
   interactiveRef.current = interactive;
+  replyOpenRef.current = replyOpen;
+  replyTextRef.current = replyText;
 
   const effectiveAnim: AnimationMode =
     animMode === "none" || reducedMotion ? "none" : animMode;
 
   const isVisibleSurface = phase !== "collapsed";
   const isClosing = phase === "closing";
+  const panelVisible = isVisibleSurface || replyOpen;
   const isGenieActive =
     effectiveAnim === "liquid" && (phase === "opening" || phase === "closing");
+  const awaitingGenieFrame =
+    effectiveAnim === "liquid" && phase === "opening" && !genieCapture;
 
   const clearPhaseTimer = () => {
     if (phaseTimerRef.current !== null) {
@@ -137,12 +164,25 @@ function App() {
     setReplyOpen(false);
     setListening(false);
     setGenieCapture(null);
+    setShowAllActivity(false);
     invoke("set_hud_focusable", { focusable: false }).catch(() => {});
   }, []);
 
   const openHud = useCallback((interactiveFocus: boolean) => {
-    const wasClosing = phaseRef.current === "closing";
+    const curr = phaseRef.current;
+    if (curr === "open" || curr === "opening") {
+      if (interactiveFocus && !interactiveRef.current) {
+        interactiveRef.current = true;
+        setInteractive(true);
+        invoke("set_hud_focusable", { focusable: true }).catch(() => {});
+        setTimeout(() => inputRef.current?.focus(), 40);
+      }
+      return;
+    }
+
+    const wasClosing = curr === "closing";
     clearPhaseTimer();
+
     if (interactiveFocus) {
       interactiveRef.current = true;
       setInteractive(true);
@@ -180,7 +220,7 @@ function App() {
           setGenieCapture(null);
         }
         phaseTimerRef.current = null;
-      }, GENIE_OPEN_MS + 220);
+      }, GENIE_OPEN_MS + 260);
     }
   }, []);
 
@@ -199,7 +239,7 @@ function App() {
       return;
     }
 
-    if (mode === "liquid" && curr === "open" && panelRef.current) {
+    if (mode === "liquid" && panelRef.current) {
       const cap = captureHudPanelTexture(panelRef.current, triggerRef.current);
       if (cap) {
         setGenieCapture(cap);
@@ -218,10 +258,11 @@ function App() {
         if (phaseRef.current === "closing") {
           finishClose();
         }
-      }, GENIE_CLOSE_MS + 220);
+      }, GENIE_CLOSE_MS + 260);
     }
   }, [finishClose]);
 
+  // Capture the live panel exactly once when the curtain starts to open.
   useLayoutEffect(() => {
     if (
       effectiveAnim === "liquid" &&
@@ -276,9 +317,7 @@ function App() {
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === "devhud.quietOn") {
-        setQuietOn(e.newValue === null ? true : e.newValue === "true");
-      } else if (e.key === "devhud.voiceOn") {
+      if (e.key === "devhud.voiceOn") {
         setVoiceOn(e.newValue === "true");
       } else if (e.key === "devhud.animationMode") {
         const v = e.newValue;
@@ -293,32 +332,48 @@ function App() {
     invoke("set_tray_tooltip", { count: alerts.length }).catch(() => {});
   }, [alerts.length]);
 
+  // The product rule: no notifications means no window at all, not an empty pill.
+  // Showing is the backend's job: it sizes the window while hidden, so the first
+  // painted frame is already the alert, never a bare "devhud" pill.
   useEffect(() => {
-    invoke("set_auto_hide_paused", {
-      paused: interactive || replyOpen,
-    }).catch(() => {});
-  }, [interactive, replyOpen]);
+    if (alerts.length > 0 || panelVisible) return;
+    getCurrentWindow().hide().catch(() => {});
+  }, [alerts.length, panelVisible]);
+
+  // Restore focus to whatever the hotkey interrupted, and dismiss on outside click.
+  useEffect(() => {
+    invoke("watch_outside_click", { active: panelVisible }).catch(() => {});
+    return () => {
+      invoke("watch_outside_click", { active: false }).catch(() => {});
+    };
+  }, [panelVisible]);
 
   useEffect(() => {
-    const win = getCurrentWindow();
-    if (quietOn && alerts.length === 0 && !replyOpen && !isVisibleSurface) {
-      win.hide().catch(() => {});
-    } else {
-      win.show().catch(() => {});
-    }
-  }, [quietOn, alerts.length, replyOpen, isVisibleSurface]);
-
-  useEffect(() => {
-    if (!isVisibleSurface && !replyOpen) return;
-    const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused && interactiveRef.current) {
-        closeHud();
-      }
+    const unlisten = listen("hud-outside-click", () => {
+      if (!panelVisible) return;
+      // A typed reply is a draft: never throw it away from a stray click.
+      if (replyOpenRef.current && replyTextRef.current.trim()) return;
+      closeHud();
     });
     return () => {
       unlisten.then((fn) => fn()).catch(() => {});
     };
-  }, [isVisibleSurface, replyOpen, closeHud]);
+  }, [panelVisible, closeHud]);
+
+  useEffect(() => {
+    if (!panelVisible) return;
+    const win = getCurrentWindow();
+    let cancelled = false;
+    const unlisten = win.onFocusChanged(({ payload: focused }) => {
+      if (!focused && interactiveRef.current && !cancelled) {
+        closeHud();
+      }
+    });
+    return () => {
+      cancelled = true;
+      unlisten.then((fn) => fn()).catch(() => {});
+    };
+  }, [panelVisible, closeHud]);
 
   useEffect(() => {
     const onResize = () => setViewportW(window.innerWidth);
@@ -331,7 +386,7 @@ function App() {
 
   useEffect(() => {
     const syncSize = () => {
-      if (!isVisibleSurface && !replyOpen) {
+      if (!panelVisible) {
         const triggerEl = triggerRef.current;
         const rect = triggerEl?.getBoundingClientRect();
         const isTriggerExpanded = Boolean(
@@ -366,7 +421,7 @@ function App() {
       return () => cancelAnimationFrame(raf);
     }
     const observer = new ResizeObserver(() => {
-      if (isVisibleSurface || replyOpen) {
+      if (panelVisible) {
         syncSize();
       }
     });
@@ -375,7 +430,7 @@ function App() {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [isVisibleSurface, replyOpen, alerts, toast, latestElapsed]);
+  }, [panelVisible, alerts, toast, latestElapsed, showAllActivity]);
 
   useEffect(() => {
     if (alerts.length === 0) return;
@@ -405,7 +460,7 @@ function App() {
       } else if (e.altKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
         toggleVoiceReply();
-      } else if (e.key === "Escape" && (isVisibleSurface || replyOpen)) {
+      } else if (e.key === "Escape" && panelVisible) {
         closeHud();
       }
     };
@@ -413,13 +468,15 @@ function App() {
 
     const unlistenQuick = listen("hotkey-quick-reply", openQuickReply);
     const unlistenVoice = listen("hotkey-voice-reply", toggleVoiceReply);
+    const unlistenCollapse = listen("hud-collapse", () => closeHud());
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       unlistenQuick.then((fn) => fn()).catch(() => {});
       unlistenVoice.then((fn) => fn()).catch(() => {});
+      unlistenCollapse.then((fn) => fn()).catch(() => {});
     };
-  }, [isVisibleSurface, replyOpen, voiceOn, openHud, closeHud]);
+  }, [panelVisible, voiceOn, openHud, closeHud]);
 
   useEffect(() => {
     if (!listening) return;
@@ -479,18 +536,39 @@ function App() {
   useEffect(() => {
     const unlisten = listen<string>("hud-alert", (event) => {
       try {
-        const data = JSON.parse(event.payload);
-        const next: HudAlert = {
-          id: crypto.randomUUID(),
-          kind: data.kind === "ci" || data.kind === "pr" ? data.kind : "agent",
-          repo: String(data.repo || "agent"),
-          summary: String(data.summary || "Update"),
-          age: "now",
-          createdAt: Date.now(),
-          actionable: Boolean(data.actionable),
-        };
-        setAlerts((prev) => [next, ...prev].slice(0, 8));
-        openHud(false);
+        const data = JSON.parse(event.payload) as Record<string, unknown>;
+        const incoming = alertFromPayload(data);
+        setAlerts((prev) => {
+          if (!incoming.actionable) {
+            const idx = prev.findIndex(
+              (a) =>
+                !a.actionable &&
+                a.kind === incoming.kind &&
+                a.repo === incoming.repo &&
+                a.summary === incoming.summary
+            );
+            if (idx >= 0) {
+              const existing = prev[idx];
+              const merged: HudAlert = {
+                ...existing,
+                createdAt: incoming.createdAt,
+                count: (existing.count ?? 1) + 1,
+              };
+              return capQueue([
+                merged,
+                ...prev.filter((_, i) => i !== idx),
+              ]);
+            }
+          }
+          return capQueue([incoming, ...prev]);
+        });
+        // After updating alerts, ensure the window is sized and shown.
+        // This must happen after the state update so React has rendered the
+        // alert content before the window becomes visible, preventing the
+        // "first-frame flash of empty pill" issue.
+        invoke("set_hud_bounds", { width: HUD_WINDOW_WIDTH, height: 200 })
+          .then(() => getCurrentWindow().show())
+          .catch(() => {});
       } catch {
         // ignore malformed payload
       }
@@ -501,23 +579,36 @@ function App() {
   }, [openHud]);
 
   const handleTriggerClick = () => {
-    if (isClosing || phase === "opening") {
-      if (phase === "closing") {
-        openHud(true);
-      } else {
-        closeHud();
-      }
+    if (phase === "closing") {
+      openHud(true);
+      return;
+    }
+    if (phase === "opening") {
+      closeHud();
       return;
     }
     if (isVisibleSurface) {
       closeHud();
     } else {
-      openHud(true);
+      // Opening the read-only feed should not steal keyboard focus from a game.
+      openHud(false);
     }
   };
 
+  /** Animate the HUD away when the queue empties; the window hides after the close. */
+  const commitAlerts = (remaining: HudAlert[]) => {
+    if (remaining.length === 0 && phaseRef.current !== "collapsed") {
+      closeHud();
+    }
+    setAlerts(remaining);
+  };
+
   const dismiss = (id: string) => {
-    setAlerts((prev) => prev.filter((a) => a.id !== id));
+    commitAlerts(alerts.filter((a) => a.id !== id));
+  };
+
+  const clearActivity = () => {
+    commitAlerts(alerts.filter((a) => a.actionable));
   };
 
   const handleDecision = (alert: HudAlert, decision: "approve" | "deny") => {
@@ -530,7 +621,7 @@ function App() {
       }),
     }).catch(() => {});
     showToast(decision === "approve" ? "Approved" : "Denied");
-    dismiss(alert.id);
+    commitAlerts(alerts.filter((a) => a.id !== alert.id));
   };
 
   const submitReply = (e: React.FormEvent) => {
@@ -545,11 +636,6 @@ function App() {
     closeHud();
   };
 
-  const resetDemo = () => {
-    setAlerts(INITIAL_ALERTS);
-    openHud(true);
-  };
-
   const handlePanelAnimationEnd = () => {
     if (effectiveAnim !== "subtle") return;
     if (phase === "opening") {
@@ -561,13 +647,74 @@ function App() {
     }
   };
 
-  const showDomVisor = !isGenieActive;
+  const approvals = alerts.filter((a) => a.actionable);
+  const activity = alerts.filter((a) => !a.actionable);
+  const visibleActivity = showAllActivity
+    ? activity
+    : activity.slice(0, FEED_PREVIEW_COUNT);
+  const hiddenActivityCount = activity.length - visibleActivity.length;
+  const showDomVisor = !isGenieActive && !awaitingGenieFrame;
+  const finalClose = isClosing && alerts.length === 0;
+
+  const renderAlert = (alert: HudAlert) => (
+    <div
+      key={alert.id}
+      className={`feed-item ${alert.actionable ? "is-approval" : ""}`}
+      data-kind={alert.kind}
+    >
+      <AlertGlyph kind={alert.kind} />
+      <div className="feed-body">
+        <div className="feed-title">
+          {alert.summary}
+          {(alert.count ?? 1) > 1 && (
+            <span className="feed-count">×{alert.count}</span>
+          )}
+        </div>
+        <div className="feed-meta">
+          <span className="feed-source">{alert.repo}</span>
+          <span className="feed-sep"> · </span>
+          <span className="feed-age">
+            {formatElapsed(now - alert.createdAt)}
+          </span>
+        </div>
+        {alert.actionable && (
+          <div className="feed-actions">
+            <button
+              type="button"
+              className="feed-btn feed-btn-approve"
+              onClick={() => handleDecision(alert, "approve")}
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              className="feed-btn feed-btn-deny"
+              onClick={() => handleDecision(alert, "deny")}
+            >
+              Deny
+            </button>
+          </div>
+        )}
+      </div>
+      {!alert.actionable && (
+        <button
+          type="button"
+          className="feed-dismiss"
+          onClick={() => dismiss(alert.id)}
+          title="Dismiss"
+          aria-label="Dismiss notification"
+        >
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div
       ref={rootRef}
-      className={`hud-root ${
-        !isVisibleSurface && !replyOpen ? "is-collapsed" : ""
+      className={`hud-root ${!panelVisible ? "is-collapsed" : ""} ${
+        finalClose ? "is-final-close" : ""
       }`}
       data-tauri-drag-region
     >
@@ -589,7 +736,7 @@ function App() {
           {toast ??
             (hasAlerts
               ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}`
-              : "All clear")}
+              : "devhud")}
         </span>
         {hasAlerts && !toast && (
           <span className="hud-timer">{latestElapsed}</span>
@@ -601,7 +748,7 @@ function App() {
         )}
       </button>
 
-      {(isVisibleSurface || replyOpen) && (
+      {panelVisible && (
         <div
           ref={panelRef}
           className={`hud-panel anim-${effectiveAnim} state-${phase}`}
@@ -649,76 +796,72 @@ function App() {
               </form>
             )}
 
-            {isVisibleSurface && (
-              <div className="hud-feed">
-                {hasAlerts ? (
-                  <>
-                    {alerts.map((alert) => (
-                      <div
-                        key={alert.id}
-                        className="feed-item"
-                        data-kind={alert.kind}
-                      >
-                        <AlertGlyph kind={alert.kind} />
-                        <div className="feed-body">
-                          <div className="feed-title">{alert.summary}</div>
-                          <div className="feed-meta">
-                            <span className="feed-source">{alert.repo}</span>
-                            <span className="feed-sep"> · </span>
-                            <span className="feed-age">{alert.age}</span>
-                          </div>
-                          {alert.actionable && (
-                            <div className="feed-actions">
-                              <button
-                                type="button"
-                                className="feed-btn feed-btn-approve"
-                                onClick={() => handleDecision(alert, "approve")}
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                className="feed-btn feed-btn-deny"
-                                onClick={() => handleDecision(alert, "deny")}
-                              >
-                                Deny
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="feed-dismiss"
-                          onClick={() => dismiss(alert.id)}
-                          title="Dismiss"
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    ))}
-                    {alerts.length > 1 && (
-                      <div className="feed-footer">
-                        <button
-                          type="button"
-                          className="feed-clear"
-                          onClick={() => setAlerts([])}
-                        >
-                          Clear all
-                        </button>
-                      </div>
+            {hasAlerts && (
+              <div className="hud-feed-region">
+                {approvals.length > 0 && (
+                  <section className="hud-approvals" aria-label="Needs approval">
+                    <div className="hud-section-label">
+                      Needs approval
+                      <span className="hud-section-count">
+                        {approvals.length}
+                      </span>
+                    </div>
+                    <div className="hud-approvals-list">
+                      {approvals.map(renderAlert)}
+                    </div>
+                  </section>
+                )}
+
+                {activity.length > 0 && (
+                  <section className="hud-activity" aria-label="Activity">
+                    {approvals.length > 0 && (
+                      <div className="hud-section-label">Activity</div>
                     )}
-                  </>
-                ) : (
-                  <div className="feed-empty">
-                    <span>No active alerts</span>
-                    <button
-                      type="button"
-                      className="hud-icon-btn"
-                      onClick={resetDemo}
-                      title="Restore sample alerts"
+                    <div
+                      className={`hud-feed ${
+                        showAllActivity ? "is-expanded" : ""
+                      }`}
                     >
-                      <RotateCw size={12} />
-                    </button>
+                      {visibleActivity.map(renderAlert)}
+                    </div>
+                  </section>
+                )}
+
+                {(hiddenActivityCount > 0 ||
+                  activity.length > 1 ||
+                  showAllActivity) && (
+                  <div className="hud-foot">
+                    <div className="hud-foot-left">
+                      {hiddenActivityCount > 0 && (
+                        <button
+                          type="button"
+                          className="hud-foot-btn"
+                          onClick={() => setShowAllActivity(true)}
+                        >
+                          {hiddenActivityCount} earlier
+                          <ChevronDown size={11} />
+                        </button>
+                      )}
+                      {showAllActivity && activity.length > FEED_PREVIEW_COUNT && (
+                        <button
+                          type="button"
+                          className="hud-foot-btn"
+                          onClick={() => setShowAllActivity(false)}
+                        >
+                          Show less
+                          <ChevronUp size={11} />
+                        </button>
+                      )}
+                    </div>
+                    {activity.length > 1 && (
+                      <button
+                        type="button"
+                        className="hud-foot-btn"
+                        onClick={clearActivity}
+                      >
+                        Clear activity
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

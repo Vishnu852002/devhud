@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
 use tauri::{
     Emitter, Manager,
@@ -14,11 +14,21 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT},
+    UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+    UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, SetForegroundWindow},
+};
+
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
-static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
-/// Set by the frontend while the user is typing or hovering, so an alert never
-/// disappears from under them.
-static AUTO_HIDE_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Open alerts, mirrored from the frontend so tray clicks can do the right thing.
+static ALERT_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Foreground window captured before the HUD takes keyboard focus, so closing
+/// quick reply hands focus back to the game or editor the user came from.
+static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+/// A polling watcher for clicks outside the HUD; manages its own thread.
+static OUTSIDE_WATCH: AtomicBool = AtomicBool::new(false);
 /// Master switch for `POST /event`. Off means agents are acknowledged but the
 /// HUD stays quiet.
 static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -47,6 +57,11 @@ const TRAY_ID: &str = "main";
 
 /// Where agents and hooks deliver events into the HUD.
 const DEVHUD_EVENT_URL: &str = "http://127.0.0.1:4789/event";
+
+/// Logical size the panel needs before its first painted animation frame. The
+/// window is widened while still hidden, so the Genie curtain never clips.
+const HUD_PANEL_WIDTH: f64 = 372.0;
+const HUD_PANEL_MIN_HEIGHT: f64 = 96.0;
 
 /// Claude Code hook events devhud subscribes to with one HTTP hook each.
 const CLAUDE_HOOK_EVENTS: [&str; 3] = ["Stop", "Notification", "PermissionRequest"];
@@ -145,71 +160,108 @@ fn send_hud_reply(payload: String) {
     }
 }
 
-/// Whether the pending auto-hide may still run. A newer alert supersedes it, and
-/// a paused HUD keeps the alert open.
-fn auto_hide_allowed(generation: u64, current_generation: u64, paused: bool) -> bool {
-    !paused && generation == current_generation
-}
-
-fn schedule_auto_hide(
-    app: tauri::AppHandle,
-    show_item: CheckMenuItem<tauri::Wry>,
-    generation: u64,
-) {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(5));
-        let mut held_secs = 0u32;
-        loop {
-            let current = ALERT_GEN.load(Ordering::Relaxed);
-            let paused = AUTO_HIDE_PAUSED.load(Ordering::Relaxed);
-            if auto_hide_allowed(generation, current, paused) {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.hide();
-                }
-                let _ = show_item.set_checked(false);
-                return;
-            }
-            if current != generation {
-                return;
-            }
-            if held_secs >= 300 {
-                // A pause nobody lifts must not leave this thread ticking.
-                return;
-            }
-            // Paused: hold the alert open and re-check once the user stops.
-            held_secs += 1;
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    });
-}
-
-fn set_hud_visible(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>, visible: bool) {
-    if let Some(window) = app.get_webview_window("main") {
-        if visible {
-            let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
-            let _ = window.show();
-            let _ = window.set_always_on_top(true);
-        } else {
-            let _ = window.hide();
-        }
-        let _ = show_item.set_checked(visible);
+/// Remember the window that owned the desktop before the HUD took focus.
+#[cfg(windows)]
+fn remember_foreground(window: &tauri::WebviewWindow) {
+    let current = unsafe { GetForegroundWindow() } as isize;
+    let own = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    if current != 0 && current != own {
+        PREV_FOREGROUND.store(current, Ordering::Relaxed);
     }
 }
 
-fn force_show_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
+#[cfg(not(windows))]
+fn remember_foreground(_window: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn restore_foreground() {
+    let prev = PREV_FOREGROUND.swap(0, Ordering::Relaxed);
+    if prev != 0 {
+        unsafe {
+            SetForegroundWindow(prev as HWND);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_foreground() {}
+
+#[cfg(windows)]
+fn left_button_down() -> bool {
+    let state = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) };
+    state < 0
+}
+
+#[cfg(not(windows))]
+fn left_button_down() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn cursor_position() -> Option<(i32, i32)> {
+    let mut point = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        None
+    } else {
+        Some((point.x, point.y))
+    }
+}
+
+#[cfg(not(windows))]
+fn cursor_position() -> Option<(i32, i32)> {
+    None
+}
+
+/// Widen the window while it is still hidden, then show it without activating,
+/// so the first painted frame already has the panel's final width.
+fn show_hud_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        // Always resize first, even if already visible, so the Genie capture
+        // has the correct width from the very first frame.
+        resize_hud(&window, HUD_PANEL_WIDTH, HUD_PANEL_MIN_HEIGHT);
         let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
         let _ = window.show();
         let _ = window.set_always_on_top(true);
-        let _ = show_item.set_checked(true);
     }
 }
 
+/// Deliver the alert first, then reveal the window. The hidden webview still
+/// commits the new state, so the screenshot-free first frame shows the alert
+/// count instead of a placeholder pill.
+fn reveal_for_alert(app: &tauri::AppHandle, payload: String) {
+    let _ = app.emit("hud-alert", payload);
+    std::thread::sleep(Duration::from_millis(200));
+    show_hud_window(app);
+}
+
+fn force_show_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
+    show_hud_window(app);
+    let _ = show_item.set_checked(true);
+}
+
+/// Tray click. With no alerts there is no feed to show, so summon quick reply
+/// instead of leaving an empty window behind.
 fn toggle_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let currently_visible = window.is_visible().unwrap_or(false);
-        set_hud_visible(app, show_item, !currently_visible);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        if ALERT_COUNT.load(Ordering::Relaxed) > 0 {
+            // Pending alerts keep the pill on screen; collapse to it instead of
+            // hiding the queue, which the alert-driven lifecycle would re-show.
+            let _ = app.emit("hud-collapse", ());
+        } else {
+            let _ = window.hide();
+            let _ = show_item.set_checked(false);
+        }
+        return;
+    }
+    if ALERT_COUNT.load(Ordering::Relaxed) == 0 {
+        focus_hud_for_reply(app, show_item);
+        let _ = app.emit("hotkey-quick-reply", ());
+    } else {
+        show_hud_window(app);
+        let _ = show_item.set_checked(true);
     }
 }
 
@@ -218,6 +270,8 @@ fn toggle_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
 /// so it has to become focusable before it can accept a quick or voice reply.
 fn focus_hud_for_reply(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
     if let Some(window) = app.get_webview_window("main") {
+        remember_foreground(&window);
+        resize_hud(&window, HUD_PANEL_WIDTH, HUD_PANEL_MIN_HEIGHT);
         let _ = window.set_ignore_cursor_events(CLICK_THROUGH.load(Ordering::Relaxed));
         let _ = window.set_focusable(true);
         let _ = window.show();
@@ -225,6 +279,65 @@ fn focus_hud_for_reply(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::
         let _ = window.set_focus();
         let _ = show_item.set_checked(true);
     }
+}
+
+fn click_inside_hud(
+    x: i32,
+    y: i32,
+    win_x: i32,
+    win_y: i32,
+    win_w: u32,
+    win_h: u32,
+) -> bool {
+    x >= win_x && x < win_x + win_w as i32 && y >= win_y && y < win_y + win_h as i32
+}
+
+/// Close the panel when the user clicks anywhere outside it. A focus-change
+/// event cannot do this while a game owns focus and the HUD stays
+/// non-activating, so poll the left button only while the panel is open.
+#[tauri::command]
+fn watch_outside_click(app: tauri::AppHandle, active: bool) {
+    if !active {
+        OUTSIDE_WATCH.store(false, Ordering::Relaxed);
+        return;
+    }
+    if OUTSIDE_WATCH.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut was_down = left_button_down();
+        while OUTSIDE_WATCH.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(24));
+            let down = left_button_down();
+            let pressed = down && !was_down;
+            was_down = down;
+            // Ignore the click that opened the HUD (tray item, hotkey, pill).
+            if !pressed || started.elapsed() < Duration::from_millis(260) {
+                continue;
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                break;
+            };
+            let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+                continue;
+            };
+            let Some((x, y)) = cursor_position() else {
+                continue;
+            };
+            if !click_inside_hud(
+                x,
+                y,
+                pos.x,
+                pos.y,
+                size.width,
+                size.height,
+            ) {
+                OUTSIDE_WATCH.store(false, Ordering::Relaxed);
+                let _ = app.emit("hud-outside-click", ());
+            }
+        }
+    });
 }
 
 /// The matcher group devhud adds to each Claude Code hook event. An HTTP hook
@@ -412,22 +525,23 @@ fn tray_tooltip(count: usize) -> String {
 
 #[tauri::command]
 fn set_tray_tooltip(app: tauri::AppHandle, count: usize) {
+    ALERT_COUNT.store(count, Ordering::Relaxed);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tray_tooltip(count)));
     }
 }
 
 #[tauri::command]
-fn set_auto_hide_paused(paused: bool) {
-    AUTO_HIDE_PAUSED.store(paused, Ordering::Relaxed);
-}
-
-#[tauri::command]
 fn set_hud_focusable(app: tauri::AppHandle, focusable: bool) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_focusable(focusable);
         if focusable {
+            remember_foreground(&window);
+            let _ = window.set_focusable(true);
             let _ = window.set_focus();
+        } else {
+            let _ = window.set_focusable(false);
+            // Quick reply owned the keyboard; hand it back where it came from.
+            restore_foreground();
         }
     }
 }
@@ -460,56 +574,61 @@ fn compute_centered_hud_x(
     new_x
 }
 
+/// Resize the pill or panel around its horizontal centre, in logical pixels.
+fn resize_hud(window: &tauri::WebviewWindow, width: f64, height: f64) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let new_w = (width.max(40.0) * scale).round().max(1.0) as u32;
+    let new_h = (height.max(20.0) * scale).round().max(1.0) as u32;
+
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+        if size.width == new_w && size.height == new_h {
+            return;
+        }
+        let monitor_bounds = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| (m.position().x, m.size().width));
+        let new_x = if let Ok(mut guard) = HUD_ANCHOR.lock() {
+            compute_centered_hud_x(pos.x, size.width, new_w, monitor_bounds, &mut guard)
+        } else {
+            pos.x + (size.width as i32 - new_w as i32) / 2
+        };
+
+        if new_w >= size.width {
+            let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                width: new_w,
+                height: new_h,
+            }));
+            if new_x != pos.x {
+                let _ = window.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition { x: new_x, y: pos.y },
+                ));
+            }
+        } else {
+            if new_x != pos.x {
+                let _ = window.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition { x: new_x, y: pos.y },
+                ));
+            }
+            let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                width: new_w,
+                height: new_h,
+            }));
+        }
+        return;
+    }
+
+    let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+        width: new_w,
+        height: new_h,
+    }));
+}
+
 #[tauri::command]
 fn set_hud_bounds(app: tauri::AppHandle, width: f64, height: f64) {
     if let Some(window) = app.get_webview_window("main") {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let new_w = (width.max(40.0) * scale).round().max(1.0) as u32;
-        let new_h = (height.max(20.0) * scale).round().max(1.0) as u32;
-
-        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
-            if size.width == new_w && size.height == new_h {
-                return;
-            }
-            let monitor_bounds = window
-                .current_monitor()
-                .ok()
-                .flatten()
-                .map(|m| (m.position().x, m.size().width));
-            let new_x = if let Ok(mut guard) = HUD_ANCHOR.lock() {
-                compute_centered_hud_x(pos.x, size.width, new_w, monitor_bounds, &mut guard)
-            } else {
-                pos.x + (size.width as i32 - new_w as i32) / 2
-            };
-
-            if new_w >= size.width {
-                let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
-                    width: new_w,
-                    height: new_h,
-                }));
-                if new_x != pos.x {
-                    let _ = window.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition { x: new_x, y: pos.y },
-                    ));
-                }
-            } else {
-                if new_x != pos.x {
-                    let _ = window.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition { x: new_x, y: pos.y },
-                    ));
-                }
-                let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
-                    width: new_w,
-                    height: new_h,
-                }));
-            }
-            return;
-        }
-
-        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
-            width: new_w,
-            height: new_h,
-        }));
+        resize_hud(&window, width, height);
     }
 }
 
@@ -527,11 +646,7 @@ fn send_test_alert(app: tauri::AppHandle) {
         "actionable": true,
     })
     .to_string();
-    let _ = app.emit("hud-alert", payload);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_always_on_top(true);
-    }
+    reveal_for_alert(&app, payload);
 }
 
 /// Turn a Claude Code hook event body into the alert shape the HUD renders.
@@ -712,21 +827,9 @@ pub fn run() {
                                         response_body = "{}".to_string();
                                     }
                                     EventAction::Emit(payload) => {
-                                        let _ = app_handle.emit("hud-alert", payload);
+                                        reveal_for_alert(&app_handle, payload);
                                         response_body = "{}".to_string();
-                                        if let Some(win) = app_handle.get_webview_window("main")
-                                        {
-                                            let _ = win.show();
-                                            let _ = win.set_always_on_top(true);
-                                        }
                                         let _ = show_item_http.set_checked(true);
-                                        let generation =
-                                            ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-                                        schedule_auto_hide(
-                                            app_handle.clone(),
-                                            show_item_http.clone(),
-                                            generation,
-                                        );
                                     }
                                 }
                             }
@@ -749,12 +852,12 @@ pub fn run() {
             install_claude_hook,
             check_claude_hook_status,
             set_tray_tooltip,
-            set_auto_hide_paused,
             set_bridge_enabled,
             set_hud_focusable,
             set_hud_bounds,
             set_voice_enabled,
-            send_test_alert
+            send_test_alert,
+            watch_outside_click
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1009,22 +1112,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_hide_respects_pause_and_newer_alerts() {
-        assert!(auto_hide_allowed(3, 3, false));
-        assert!(!auto_hide_allowed(3, 3, true), "a paused HUD keeps its alert");
-        assert!(
-            !auto_hide_allowed(3, 4, false),
-            "a newer alert supersedes the older hide"
-        );
-        assert!(!auto_hide_allowed(3, 4, true));
-
-        set_auto_hide_paused(true);
-        assert!(AUTO_HIDE_PAUSED.load(Ordering::Relaxed));
-        set_auto_hide_paused(false);
-        assert!(
-            !AUTO_HIDE_PAUSED.load(Ordering::Relaxed),
-            "the pause must be reversible"
-        );
+    fn outside_click_ignores_the_hud_surface_but_not_the_game_behind_it() {
+        // HUD rect is 1000x540 at (760, 0), i.e. a 1920x1080 top-centre panel.
+        assert!(click_inside_hud(768, 10, 760, 0, 1000, 540));
+        assert!(click_inside_hud(1259, 539, 760, 0, 1000, 540));
+        assert!(!click_inside_hud(700, 10, 760, 0, 1000, 540));
+        assert!(!click_inside_hud(1770, 10, 760, 0, 1000, 540));
+        assert!(!click_inside_hud(768, 720, 760, 0, 1000, 540));
     }
 
     #[test]

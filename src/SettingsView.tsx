@@ -63,9 +63,6 @@ export function SettingsView() {
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
-  const [quietOn, setQuietOn] = useState(() =>
-    readStoredBool("devhud.quietOn", true)
-  );
   const [animMode, setAnimMode] = useState<AnimationMode>(
     readStoredAnimationMode
   );
@@ -200,22 +197,6 @@ export function SettingsView() {
 
                 <div className="st-row">
                   <div className="st-row-text">
-                    <div className="st-row-title">Hide when idle</div>
-                    <div className="st-row-sub">
-                      Hide the HUD when no alerts remain
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={quietOn}
-                    onChange={(v) =>
-                      updateToggle("devhud.quietOn", setQuietOn, v)
-                    }
-                    label="Hide when idle"
-                  />
-                </div>
-
-                <div className="st-row">
-                  <div className="st-row-text">
                     <div className="st-row-title">Voice reply</div>
                     <div className="st-row-sub">
                       Enable Alt+V dictation in quick reply
@@ -230,6 +211,10 @@ export function SettingsView() {
                   />
                 </div>
               </div>
+              <p className="st-note">
+                The window stays hidden until a notification arrives. Alt+G
+                opens quick reply at any time.
+              </p>
             </section>
 
             <section className="st-section">

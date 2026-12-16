@@ -375,29 +375,29 @@ export function captureHudPanelTexture(
     });
   });
 
-  const emptyEl = panelEl.querySelector(".feed-empty") as HTMLElement | null;
-  if (emptyEl) {
-    const eRect = emptyEl.getBoundingClientRect();
-    ctx.font = `400 12px ${FONT_SANS}`;
-    ctx.fillStyle = "#8b909a";
+  panelEl.querySelectorAll(".hud-section-label").forEach((label) => {
+    const lRect = label.getBoundingClientRect();
+    if (lRect.bottom < vRect.top || lRect.top > vRect.bottom) return;
+    ctx.font = `500 10.5px ${FONT_SANS}`;
+    ctx.fillStyle = "#5b606b";
     ctx.fillText(
-      "No active alerts",
-      eRect.left - panelRect.left + 12,
-      eRect.top - panelRect.top + eRect.height / 2 + 4
+      label.textContent || "",
+      lRect.left - panelRect.left + 12,
+      lRect.top - panelRect.top + lRect.height / 2 + 4
     );
-  }
+  });
 
-  const clearBtn = panelEl.querySelector(".feed-clear") as HTMLElement | null;
-  if (clearBtn) {
-    const cRect = clearBtn.getBoundingClientRect();
-    ctx.font = `500 11px ${FONT_SANS}`;
+  panelEl.querySelectorAll(".hud-foot-btn").forEach((btn) => {
+    const bRect = btn.getBoundingClientRect();
+    if (bRect.bottom < vRect.top || bRect.top > vRect.bottom) return;
+    ctx.font = `500 10.8px ${FONT_SANS}`;
     ctx.fillStyle = "#8b909a";
     ctx.fillText(
-      clearBtn.textContent || "Clear all",
-      cRect.left - panelRect.left + 6,
-      cRect.top - panelRect.top + 13
+      btn.textContent || "",
+      bRect.left - panelRect.left + 6,
+      bRect.top - panelRect.top + bRect.height / 2 + 4
     );
-  }
+  });
 
   ctx.restore();
   return { canvas, width, height, anchorLeft, anchorRight };

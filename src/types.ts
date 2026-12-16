@@ -9,9 +9,10 @@ export interface HudAlert {
   kind: AlertKind;
   repo: string;
   summary: string;
-  age: string;
   createdAt: number;
   actionable?: boolean;
+  /** How many identical non-actionable events collapsed into this row. */
+  count?: number;
 }
 
 export interface HarnessItem {
@@ -22,33 +23,8 @@ export interface HarnessItem {
   snippet: string;
 }
 
-export const INITIAL_ALERTS: HudAlert[] = [
-  {
-    id: "1",
-    kind: "ci",
-    repo: "Vishnu852002/maindomain",
-    summary: "Tests failed: auth.test.ts:42",
-    age: "1m",
-    createdAt: Date.now() - 60_000,
-  },
-  {
-    id: "2",
-    kind: "pr",
-    repo: "Vishnu852002/devhud",
-    summary: "PR #12: Review requested",
-    age: "4m",
-    createdAt: Date.now() - 240_000,
-  },
-  {
-    id: "3",
-    kind: "agent",
-    repo: "Dev (OpenBot)",
-    summary: "Waiting: approve deploy",
-    age: "now",
-    createdAt: Date.now(),
-    actionable: true,
-  },
-];
+/** Oldest non-actionable rows are dropped first; approvals are never dropped. */
+export const MAX_QUEUE = 200;
 
 export const HARNESS_ITEMS: HarnessItem[] = [
   {
@@ -91,7 +67,8 @@ export const HARNESS_ITEMS: HarnessItem[] = [
 export function formatElapsed(ms: number): string {
   const secs = Math.max(0, Math.floor(ms / 1000));
   if (secs < 60) return `${secs}s`;
-  return `${Math.floor(secs / 60)}m`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h`;
 }
 
 export function readStoredBool(key: string, fallback: boolean): boolean {
