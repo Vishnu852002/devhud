@@ -70,6 +70,12 @@ export function SettingsView() {
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
+  const [quietMode, setQuietMode] = useState(() =>
+    readStoredBool("devhud.quietMode", false)
+  );
+  const [soundOn, setSoundOn] = useState(() =>
+    readStoredBool("devhud.soundOn", false)
+  );
   const [animMode, setAnimMode] = useState<AnimationMode>(
     readStoredAnimationMode
   );
@@ -249,6 +255,38 @@ export function SettingsView() {
                       updateToggle("devhud.voiceOn", setVoiceOn, v)
                     }
                     label="Voice reply"
+                  />
+                </div>
+
+                <div className="st-row">
+                  <div className="st-row-text">
+                    <div className="st-row-title">Quiet mode</div>
+                    <div className="st-row-sub">
+                      Mute info alerts while keeping approvals
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={quietMode}
+                    onChange={(v) =>
+                      updateToggle("devhud.quietMode", setQuietMode, v)
+                    }
+                    label="Quiet mode"
+                  />
+                </div>
+
+                <div className="st-row">
+                  <div className="st-row-text">
+                    <div className="st-row-title">Notification sound</div>
+                    <div className="st-row-sub">
+                      Play a subtle chime on new alerts
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={soundOn}
+                    onChange={(v) =>
+                      updateToggle("devhud.soundOn", setSoundOn, v)
+                    }
+                    label="Notification sound"
                   />
                 </div>
 
