@@ -34,6 +34,20 @@
         "visible": false,
         "resizable": true,
         "center": true
+      },
+      {
+        "label": "tray",
+        "title": "devhud tray",
+        "url": "/?view=tray",
+        "width": 220,
+        "height": 204,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "skipTaskbar": true,
+        "visible": false,
+        "alwaysOnTop": true,
+        "resizable": false
       }
     ],
     "security": {

@@ -541,6 +541,51 @@ fn opencode_config_path() -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
+fn tray_action(app: tauri::AppHandle, action: String) {
+    if let Some(tray_win) = app.get_webview_window("tray") {
+        let _ = tray_win.hide();
+    }
+    match action.as_str() {
+        "quick_reply" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let _ = app.emit("hotkey-quick-reply", ());
+        }
+        "test_alert" => {
+            let _ = app.emit(
+                "agent-event",
+                serde_json::json!({
+                    "kind": "info",
+                    "repo": "devhud",
+                    "summary": "Test notification from tray",
+                    "actionable": false
+                }),
+            );
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+            }
+        }
+        "click_through" => {
+            let next = !CLICK_THROUGH.load(Ordering::Relaxed);
+            CLICK_THROUGH.store(next, Ordering::Relaxed);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_ignore_cursor_events(next);
+            }
+        }
+        "settings" => {
+            if let Some(win) = app.get_webview_window("settings") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+#[tauri::command]
 fn play_notification_sound(actionable: bool) {
     #[cfg(target_os = "windows")]
     {
@@ -949,51 +994,33 @@ pub fn run() {
                 ],
             )?;
 
-            let show_item_menu = show_item.clone();
             let show_item_tray = show_item.clone();
 
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
-                .menu(&menu)
                 .tooltip("devhud — Developer HUD")
                 .show_menu_on_left_click(false)
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "toggle" => toggle_hud(app, &show_item_menu),
-                    "test_alert" => {
-                        let _ = app.emit(
-                            "agent-event",
-                            serde_json::json!({
-                                "kind": "info",
-                                "repo": "devhud",
-                                "summary": "Test notification from tray",
-                                "actionable": false
-                            }),
-                        );
-                        force_show_hud(app, &show_item_menu);
-                    }
-                    "click_through" => {
-                        let next = !CLICK_THROUGH.load(Ordering::Relaxed);
-                        CLICK_THROUGH.store(next, Ordering::Relaxed);
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.set_ignore_cursor_events(next);
-                        }
-                    }
-                    "settings" => {
-                        if let Some(win) = app.get_webview_window("settings") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
                 .on_tray_icon_event(move |tray, event| {
                     if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
+                        button,
                         button_state: MouseButtonState::Up,
+                        position,
                         ..
                     } = event
                     {
-                        toggle_hud(tray.app_handle(), &show_item_tray);
+                        let app = tray.app_handle();
+                        if button == MouseButton::Right {
+                            if let Some(tray_win) = app.get_webview_window("tray") {
+                                let x = (position.x as i32 - 110).max(8);
+                                let y = (position.y as i32 - 212).max(8);
+                                let _ = tray_win.set_position(tauri::Position::Physical(
+                                    tauri::PhysicalPosition { x, y },
+                                ));
+                                let _ = tray_win.show();
+                                let _ = tray_win.set_focus();
+                            }
+                        } else if button == MouseButton::Left {
+                            toggle_hud(app, &show_item_tray);
+                        }
                     }
                 });
 
@@ -1079,6 +1106,7 @@ pub fn run() {
             install_claude_hook,
             check_claude_hook_status,
             play_notification_sound,
+            tray_action,
             check_harness_statuses,
             install_harness_hook,
             set_tray_tooltip,
