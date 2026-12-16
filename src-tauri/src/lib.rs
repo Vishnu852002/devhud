@@ -492,6 +492,143 @@ fn check_claude_hook_status() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HarnessStatus {
+    id: String,
+    installed: bool,
+    connected: bool,
+}
+
+fn cli_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let candidates: Vec<String> = if cfg!(windows) {
+        vec![format!("{bin}.exe"), format!("{bin}.cmd"), bin.to_string()]
+    } else {
+        vec![bin.to_string()]
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        candidates
+            .iter()
+            .any(|name| dir.join(name).is_file())
+    })
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    dirs::home_dir()
+}
+
+fn codex_config_path() -> Result<std::path::PathBuf, String> {
+    home_dir()
+        .map(|h| h.join(".codex").join("config.toml"))
+        .ok_or_else(|| "Could not locate home directory".to_string())
+}
+
+fn opencode_config_path() -> Result<std::path::PathBuf, String> {
+    home_dir()
+        .map(|h| h.join(".config").join("opencode").join("opencode.json"))
+        .ok_or_else(|| "Could not locate home directory".to_string())
+}
+
+#[tauri::command]
+fn check_harness_statuses() -> Vec<HarnessStatus> {
+    let home = home_dir();
+
+    let claude_installed = cli_on_path("claude")
+        || home.as_ref().is_some_and(|h| h.join(".claude").is_dir());
+    let claude_connected = check_claude_hook_status();
+
+    let codex_installed = cli_on_path("codex")
+        || home.as_ref().is_some_and(|h| h.join(".codex").is_dir());
+    let codex_connected = codex_config_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
+
+    let opencode_installed = cli_on_path("opencode")
+        || home.as_ref().is_some_and(|h| {
+            h.join(".config").join("opencode").is_dir() || h.join(".opencode").is_dir()
+        });
+    let opencode_connected = opencode_config_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
+
+    vec![
+        HarnessStatus {
+            id: "claude".to_string(),
+            installed: claude_installed,
+            connected: claude_connected,
+        },
+        HarnessStatus {
+            id: "codex".to_string(),
+            installed: codex_installed,
+            connected: codex_connected,
+        },
+        HarnessStatus {
+            id: "opencode".to_string(),
+            installed: opencode_installed,
+            connected: opencode_connected,
+        },
+    ]
+}
+
+#[tauri::command]
+fn install_harness_hook(harness: String) -> Result<String, String> {
+    match harness.as_str() {
+        "claude" => {
+            let report = install_claude_hook()?;
+            Ok(report.message)
+        }
+        "codex" => {
+            let path = codex_config_path()?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            if existing.contains(DEVHUD_EVENT_URL) {
+                return Ok("Codex is already connected to devhud.".to_string());
+            }
+            let snippet = format!(
+                "\n# devhud notifications\nnotify = [\"powershell\", \"-NoProfile\", \"-Command\", \"Invoke-RestMethod -Uri '{DEVHUD_EVENT_URL}' -Method Post -ContentType 'application/json' -Body (ConvertTo-Json @{{ agent = 'Codex'; title = 'Task update'; body = ($args -join ' '); kind = 'info' }}) | Out-Null\"]\n"
+            );
+            let mut next = existing;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(&snippet);
+            std::fs::write(&path, next).map_err(|e| e.to_string())?;
+            Ok("Added devhud notify hook to ~/.codex/config.toml.".to_string())
+        }
+        "opencode" => {
+            let path = opencode_config_path()?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut root: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            if value_mentions(&root, DEVHUD_EVENT_URL) {
+                return Ok("OpenCode is already connected to devhud.".to_string());
+            }
+            let obj = root
+                .as_object_mut()
+                .ok_or_else(|| "opencode.json root is not a JSON object".to_string())?;
+            obj.insert(
+                "devhud".to_string(),
+                serde_json::json!({ "eventUrl": DEVHUD_EVENT_URL }),
+            );
+            let formatted = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+            std::fs::write(&path, format!("{formatted}\n")).map_err(|e| e.to_string())?;
+            Ok("Added devhud eventUrl to ~/.config/opencode/opencode.json.".to_string())
+        }
+        _ => Err(format!("Unknown harness: {harness}")),
+    }
+}
+
 /// What a `POST /event` should do. With the bridge off the event is acknowledged
 /// and dropped, so Claude hooks and agents still get a clean 200 and never hang.
 #[derive(Debug, PartialEq, Eq)]
@@ -863,6 +1000,8 @@ pub fn run() {
             send_hud_reply,
             install_claude_hook,
             check_claude_hook_status,
+            check_harness_statuses,
+            install_harness_hook,
             set_tray_tooltip,
             set_bridge_enabled,
             set_hud_focusable,
