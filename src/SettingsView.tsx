@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { check } from "@tauri-apps/plugin-updater";
 import { Copy, Check, ChevronRight, ChevronDown } from "lucide-react";
 import {
   AnimationMode,
@@ -60,6 +62,10 @@ export function SettingsView() {
   const [listenerOn, setListenerOn] = useState(() =>
     readStoredBool("devhud.listenerOn", true)
   );
+  const [autostartOn, setAutostartOn] = useState(false);
+  const [updateState, setUpdateState] = useState<
+    "idle" | "checking" | "latest" | "installing" | "error"
+  >("idle");
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
@@ -92,7 +98,38 @@ export function SettingsView() {
         }
       })
       .catch(() => {});
+    isEnabled()
+      .then(setAutostartOn)
+      .catch(() => {});
   }, []);
+
+  const toggleAutostart = async (next: boolean) => {
+    setAutostartOn(next);
+    try {
+      if (next) {
+        await enable();
+      } else {
+        await disable();
+      }
+    } catch {
+      setAutostartOn(!next);
+    }
+  };
+
+  const checkForUpdates = async () => {
+    setUpdateState("checking");
+    try {
+      const update = await check();
+      if (!update) {
+        setUpdateState("latest");
+        return;
+      }
+      setUpdateState("installing");
+      await update.downloadAndInstall();
+    } catch {
+      setUpdateState("error");
+    }
+  };
 
   const updateToggle = (
     key: string,
@@ -210,6 +247,20 @@ export function SettingsView() {
                     label="Voice reply"
                   />
                 </div>
+
+                <div className="st-row">
+                  <div className="st-row-text">
+                    <div className="st-row-title">Launch at startup</div>
+                    <div className="st-row-sub">
+                      Start devhud automatically with Windows
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={autostartOn}
+                    onChange={toggleAutostart}
+                    label="Launch at startup"
+                  />
+                </div>
               </div>
               <p className="st-note">
                 The window stays hidden until a notification arrives. Alt+G
@@ -244,26 +295,52 @@ export function SettingsView() {
               <span className="st-version">
                 devhud 0.1.0 · Alt+G quick reply
               </span>
-              <button
-                type="button"
-                className={`st-link-btn ${
-                  testPing === "sent"
-                    ? "is-ok"
+              <div style={{ display: "flex", gap: "12px" }}>
+                <button
+                  type="button"
+                  className={`st-link-btn ${
+                    updateState === "latest"
+                      ? "is-ok"
+                      : updateState === "error"
+                      ? "is-err"
+                      : ""
+                  }`}
+                  onClick={checkForUpdates}
+                  disabled={
+                    updateState === "checking" || updateState === "installing"
+                  }
+                >
+                  {updateState === "checking"
+                    ? "Checking..."
+                    : updateState === "installing"
+                    ? "Installing..."
+                    : updateState === "latest"
+                    ? "Up to date"
+                    : updateState === "error"
+                    ? "Update failed"
+                    : "Check for updates"}
+                </button>
+                <button
+                  type="button"
+                  className={`st-link-btn ${
+                    testPing === "sent"
+                      ? "is-ok"
+                      : testPing === "error"
+                      ? "is-err"
+                      : ""
+                  }`}
+                  onClick={sendTestAlert}
+                  disabled={testPing === "sending"}
+                >
+                  {testPing === "sent"
+                    ? "Alert sent"
+                    : testPing === "sending"
+                    ? "Sending..."
                     : testPing === "error"
-                    ? "is-err"
-                    : ""
-                }`}
-                onClick={sendTestAlert}
-                disabled={testPing === "sending"}
-              >
-                {testPing === "sent"
-                  ? "Alert sent"
-                  : testPing === "sending"
-                  ? "Sending..."
-                  : testPing === "error"
-                  ? "Failed"
-                  : "Send test alert"}
-              </button>
+                    ? "Failed"
+                    : "Send test alert"}
+                </button>
+              </div>
             </div>
           </div>
         )}
