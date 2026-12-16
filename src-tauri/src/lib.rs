@@ -150,12 +150,98 @@ struct HookInstallReport {
     skipped: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetSession {
+    hwnd: isize,
+    title: String,
+    harness: String,
+}
+
+#[cfg(windows)]
+fn classify_window_harness(title: &str) -> Option<&'static str> {
+    let lower = title.to_lowercase();
+    if lower.contains("devhud") {
+        return None;
+    }
+    if lower.contains("codex") {
+        Some("codex")
+    } else if lower.contains("claude") {
+        Some("claude")
+    } else if lower.contains("opencode") {
+        Some("opencode")
+    } else if lower.contains("cursor") {
+        Some("cursor")
+    } else if lower.contains("hermes") {
+        Some("hermes")
+    } else if lower.contains("visual studio code")
+        || lower.contains("powershell")
+        || lower.contains("command prompt")
+        || lower.contains("windows terminal")
+        || lower.contains("warp")
+        || lower.contains("alacritty")
+        || lower.contains("wezterm")
+    {
+        Some("other")
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn list_target_sessions() -> Vec<TargetSession> {
+    use windows_sys::Win32::Foundation::{BOOL, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+        if title.is_empty() {
+            return 1;
+        }
+        if let Some(harness) = classify_window_harness(&title) {
+            let list = &mut *(lparam as *mut Vec<TargetSession>);
+            list.push(TargetSession {
+                hwnd: hwnd as isize,
+                title,
+                harness: harness.to_string(),
+            });
+        }
+        1
+    }
+
+    let mut sessions: Vec<TargetSession> = Vec::new();
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut sessions as *mut Vec<TargetSession> as LPARAM);
+    }
+    sessions
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn list_target_sessions() -> Vec<TargetSession> {
+    Vec::new()
+}
+
 #[tauri::command]
 fn send_hud_reply(payload: String) {
     if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
         if parsed.get("type").and_then(|t| t.as_str()) == Some("message") {
             if let Some(text) = parsed.get("text").and_then(|t| t.as_str()) {
                 let text = text.to_string();
+                let target_hwnd = parsed
+                    .get("hwnd")
+                    .and_then(|v| v.as_i64())
+                    .map(|v| v as isize)
+                    .unwrap_or(0);
                 #[cfg(windows)]
                 std::thread::spawn(move || {
                     use std::os::windows::process::CommandExt;
@@ -165,10 +251,14 @@ fn send_hud_reply(payload: String) {
                         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                         .output();
                     std::thread::sleep(std::time::Duration::from_millis(80));
-                    let prev = PREV_FOREGROUND.load(Ordering::Relaxed);
-                    if prev != 0 {
+                    let target = if target_hwnd != 0 {
+                        target_hwnd
+                    } else {
+                        PREV_FOREGROUND.load(Ordering::Relaxed)
+                    };
+                    if target != 0 {
                         unsafe {
-                            SetForegroundWindow(prev as *mut core::ffi::c_void);
+                            SetForegroundWindow(target as *mut core::ffi::c_void);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(30));
                     }
@@ -1135,6 +1225,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             send_hud_reply,
+            list_target_sessions,
             install_claude_hook,
             check_claude_hook_status,
             play_notification_sound,

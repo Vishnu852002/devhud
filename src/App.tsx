@@ -19,6 +19,13 @@ import {
   Send,
 } from "lucide-react";
 import { SettingsView } from "./SettingsView";
+import { KNOWN_HARNESSES, HarnessIcon, HarnessId } from "./HarnessIcons";
+
+interface TargetSession {
+  hwnd: number;
+  title: string;
+  harness: string;
+}
 import { GenieMeshCanvas } from "./genie/GenieMeshCanvas";
 import {
   captureHudPanelTexture,
@@ -98,6 +105,9 @@ function App() {
   const [interactive, setInteractive] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
+  const [sessions, setSessions] = useState<TargetSession[]>([]);
+  const [selectedHarness, setSelectedHarness] = useState<HarnessId>("auto");
+  const [selectedHwnd, setSelectedHwnd] = useState<number>(0);
   const [listening, setListening] = useState(false);
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
@@ -438,10 +448,17 @@ function App() {
     return () => clearInterval(id);
   }, [alerts.length]);
 
+  const refreshSessions = () => {
+    invoke<TargetSession[]>("list_target_sessions")
+      .then((list) => setSessions(list))
+      .catch(() => setSessions([]));
+  };
+
   useEffect(() => {
     const openQuickReply = () => {
       setReplyOpen(true);
       setListening(false);
+      refreshSessions();
       openHud(true);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
@@ -449,6 +466,7 @@ function App() {
       if (!voiceOn) return;
       setReplyOpen(true);
       setListening((prev) => !prev);
+      refreshSessions();
       openHud(true);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
@@ -634,12 +652,30 @@ function playChime(actionable: boolean) {
     commitAlerts(alerts.filter((a) => a.id !== alert.id));
   };
 
+  const matchingSessions =
+    selectedHarness === "auto"
+      ? sessions
+      : sessions.filter((s) => s.harness === selectedHarness);
+
   const submitReply = (e: React.FormEvent) => {
     e.preventDefault();
     const text = replyText.trim();
     if (!text) return;
+    const effectiveHwnd =
+      selectedHwnd !== 0
+        ? selectedHwnd
+        : selectedHarness !== "auto"
+          ? matchingSessions[0]?.hwnd ?? 0
+          : 0;
+    const targetSession = sessions.find((s) => s.hwnd === effectiveHwnd);
     invoke("send_hud_reply", {
-      payload: JSON.stringify({ type: "message", text }),
+      payload: JSON.stringify({
+        type: "message",
+        text,
+        harness: selectedHarness,
+        hwnd: effectiveHwnd,
+        sessionTitle: targetSession?.title ?? null,
+      }),
     }).catch(() => {});
     showToast("Sent");
     setReplyText("");
@@ -782,28 +818,81 @@ function playChime(actionable: boolean) {
             }}
           >
             {replyOpen && (
-              <form className="hud-reply" onSubmit={submitReply}>
-                <button
-                  type="button"
-                  className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
-                  onClick={() => setListening((l) => !l)}
-                  title="Toggle voice (Alt+V)"
-                >
-                  <Mic size={13} />
-                </button>
-                <input
-                  ref={inputRef}
-                  className="hud-reply-input"
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  placeholder={
-                    listening ? "Listening..." : "Message active agent..."
-                  }
-                />
-                <button type="submit" className="hud-icon-btn" title="Send">
-                  <Send size={13} />
-                </button>
-              </form>
+              <div className="hud-reply-wrap">
+                <div className="hud-target-bar" role="group" aria-label="Target harness">
+                  {KNOWN_HARNESSES.map((h) => {
+                    const hasLive =
+                      h.id === "auto" ||
+                      sessions.some((s) => s.harness === h.id);
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        className={`hud-target-pill ${
+                          selectedHarness === h.id ? "is-active" : ""
+                        } ${hasLive ? "is-live" : ""}`}
+                        onClick={() => {
+                          setSelectedHarness(h.id);
+                          setSelectedHwnd(0);
+                        }}
+                        title={
+                          h.id === "auto"
+                            ? "Auto (last active window)"
+                            : `${h.label}${hasLive ? " (running)" : ""}`
+                        }
+                      >
+                        <HarnessIcon id={h.id} size={12} />
+                        <span>{h.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {matchingSessions.length > 0 && (
+                  <select
+                    className="hud-session-select"
+                    value={selectedHwnd}
+                    onChange={(e) => setSelectedHwnd(Number(e.target.value))}
+                    aria-label="Target session"
+                  >
+                    <option value={0}>
+                      {selectedHarness === "auto"
+                        ? "Auto (last active window)"
+                        : `First ${selectedHarness} window (${matchingSessions.length} open)`}
+                    </option>
+                    {matchingSessions.map((s) => (
+                      <option key={s.hwnd} value={s.hwnd}>
+                        {s.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <form className="hud-reply" onSubmit={submitReply}>
+                  <button
+                    type="button"
+                    className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
+                    onClick={() => setListening((l) => !l)}
+                    title="Toggle voice (Alt+V)"
+                  >
+                    <Mic size={13} />
+                  </button>
+                  <input
+                    ref={inputRef}
+                    className="hud-reply-input"
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder={
+                      listening
+                        ? "Listening..."
+                        : selectedHarness === "auto"
+                          ? "Message active agent..."
+                          : `Message ${selectedHarness}...`
+                    }
+                  />
+                  <button type="submit" className="hud-icon-btn" title="Send">
+                    <Send size={13} />
+                  </button>
+                </form>
+              </div>
             )}
 
             {hasAlerts && (
