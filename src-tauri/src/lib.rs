@@ -152,6 +152,42 @@ struct HookInstallReport {
 
 #[tauri::command]
 fn send_hud_reply(payload: String) {
+    if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
+        if parsed.get("type").and_then(|t| t.as_str()) == Some("message") {
+            if let Some(text) = parsed.get("text").and_then(|t| t.as_str()) {
+                let text = text.to_string();
+                #[cfg(windows)]
+                std::thread::spawn(move || {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-Command", "Set-Clipboard -Value $env:DEVHUD_REPLY_TEXT"])
+                        .env("DEVHUD_REPLY_TEXT", &text)
+                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let prev = PREV_FOREGROUND.load(Ordering::Relaxed);
+                    if prev != 0 {
+                        unsafe {
+                            SetForegroundWindow(prev as *mut core::ffi::c_void);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                    unsafe extern "system" {
+                        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+                    }
+                    const KEYEVENTF_KEYUP: u32 = 0x0002;
+                    const VK_CONTROL: u8 = 0x11;
+                    const VK_V: u8 = 0x56;
+                    unsafe {
+                        keybd_event(VK_CONTROL, 0, 0, 0);
+                        keybd_event(VK_V, 0, 0, 0);
+                        keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0);
+                        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+                    }
+                });
+            }
+        }
+    }
     if let Ok(mut q) = REPLY_QUEUE.lock() {
         q.push_back(payload);
         if q.len() > 32 {
