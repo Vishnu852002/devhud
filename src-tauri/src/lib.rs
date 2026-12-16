@@ -544,25 +544,26 @@ fn opencode_config_path() -> Result<std::path::PathBuf, String> {
 fn check_harness_statuses() -> Vec<HarnessStatus> {
     let home = home_dir();
 
-    let claude_installed = cli_on_path("claude")
-        || home.as_ref().is_some_and(|h| h.join(".claude").is_dir());
-    let claude_connected = check_claude_hook_status();
+    let claude_installed = cli_on_path("claude");
+    let claude_connected = claude_installed && check_claude_hook_status();
 
     let codex_installed = cli_on_path("codex")
         || home.as_ref().is_some_and(|h| h.join(".codex").is_dir());
-    let codex_connected = codex_config_path()
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
+    let codex_connected = codex_installed
+        && codex_config_path()
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
 
     let opencode_installed = cli_on_path("opencode")
         || home.as_ref().is_some_and(|h| {
             h.join(".config").join("opencode").is_dir() || h.join(".opencode").is_dir()
         });
-    let opencode_connected = opencode_config_path()
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
+    let opencode_connected = opencode_installed
+        && opencode_config_path()
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|raw| raw.contains(DEVHUD_EVENT_URL));
 
     vec![
         HarnessStatus {
@@ -600,13 +601,13 @@ fn install_harness_hook(harness: String) -> Result<String, String> {
                 return Ok("Codex is already connected to devhud.".to_string());
             }
             let snippet = format!(
-                "\n# devhud notifications\nnotify = [\"powershell\", \"-NoProfile\", \"-Command\", \"Invoke-RestMethod -Uri '{DEVHUD_EVENT_URL}' -Method Post -ContentType 'application/json' -Body (ConvertTo-Json @{{ agent = 'Codex'; title = 'Task update'; body = ($args -join ' '); kind = 'info' }}) | Out-Null\"]\n"
+                "# devhud notifications\nnotify = [\"powershell\", \"-NoProfile\", \"-Command\", \"Invoke-RestMethod -Uri '{DEVHUD_EVENT_URL}' -Method Post -ContentType 'application/json' -Body (ConvertTo-Json @{{ agent = 'Codex'; title = 'Task update'; body = ($args -join ' '); kind = 'info' }}) | Out-Null\"]\n"
             );
-            let mut next = existing;
-            if !next.is_empty() && !next.ends_with('\n') {
-                next.push('\n');
-            }
-            next.push_str(&snippet);
+            let next = if existing.is_empty() {
+                snippet
+            } else {
+                format!("{snippet}\n{existing}")
+            };
             std::fs::write(&path, next).map_err(|e| e.to_string())?;
             Ok("Added devhud notify hook to ~/.codex/config.toml.".to_string())
         }
