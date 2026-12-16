@@ -159,32 +159,83 @@ struct TargetSession {
 }
 
 #[cfg(windows)]
-fn classify_window_harness(title: &str) -> Option<&'static str> {
+fn get_process_exe_name(hwnd: HWND) -> String {
+    use windows_sys::Win32::Foundation::{BOOL, HANDLE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: BOOL, dw_process_id: u32) -> HANDLE;
+        fn QueryFullProcessImageNameW(
+            h_process: HANDLE,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> BOOL;
+        fn CloseHandle(h_object: HANDLE) -> BOOL;
+    }
+
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return String::new();
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 260];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        full.rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    }
+}
+
+#[cfg(windows)]
+fn classify_window_harness(exe: &str, title: &str) -> Option<&'static str> {
     let lower = title.to_lowercase();
     if lower.contains("devhud") {
         return None;
     }
-    if lower.contains("codex") {
-        Some("codex")
-    } else if lower.contains("claude") {
-        Some("claude")
-    } else if lower.contains("opencode") {
-        Some("opencode")
-    } else if lower.contains("cursor") {
-        Some("cursor")
-    } else if lower.contains("hermes") {
-        Some("hermes")
-    } else if lower.contains("visual studio code")
-        || lower.contains("powershell")
-        || lower.contains("command prompt")
-        || lower.contains("windows terminal")
-        || lower.contains("warp")
-        || lower.contains("alacritty")
-        || lower.contains("wezterm")
-    {
-        Some("other")
-    } else {
-        None
+    let is_terminal = matches!(
+        exe,
+        "windowsterminal.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "cmd.exe"
+            | "warp.exe"
+            | "alacritty.exe"
+            | "wezterm-gui.exe"
+    );
+    match exe {
+        "codex.exe" => Some("codex"),
+        "claude.exe" => Some("claude"),
+        "opencode.exe" => Some("opencode"),
+        "cursor.exe" => Some("cursor"),
+        "hermes.exe" => Some("hermes"),
+        _ if is_terminal => {
+            if lower.contains("codex") {
+                Some("codex")
+            } else if lower.contains("claude") {
+                Some("claude")
+            } else if lower.contains("opencode") {
+                Some("opencode")
+            } else if lower.contains("hermes") {
+                Some("hermes")
+            } else {
+                Some("other")
+            }
+        }
+        _ => None,
     }
 }
 
@@ -207,7 +258,8 @@ fn list_target_sessions() -> Vec<TargetSession> {
         if title.is_empty() {
             return 1;
         }
-        if let Some(harness) = classify_window_harness(&title) {
+        let exe = get_process_exe_name(hwnd);
+        if let Some(harness) = classify_window_harness(&exe, &title) {
             let list = &mut *(lparam as *mut Vec<TargetSession>);
             list.push(TargetSession {
                 hwnd: hwnd as isize,
