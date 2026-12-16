@@ -541,6 +541,24 @@ fn opencode_config_path() -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
+fn play_notification_sound(actionable: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(u_type: u32) -> i32;
+        }
+        // MB_ICONASTERISK (0x40) for info, MB_ICONEXCLAMATION (0x30) for approvals
+        let kind = if actionable { 0x0000_0030 } else { 0x0000_0040 };
+        unsafe {
+            MessageBeep(kind);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = actionable;
+}
+
+#[tauri::command]
 fn check_harness_statuses() -> Vec<HarnessStatus> {
     let home = home_dir();
 
@@ -1060,6 +1078,7 @@ pub fn run() {
             send_hud_reply,
             install_claude_hook,
             check_claude_hook_status,
+            play_notification_sound,
             check_harness_statuses,
             install_harness_hook,
             set_tray_tooltip,
