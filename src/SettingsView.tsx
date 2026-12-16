@@ -365,7 +365,7 @@ export function SettingsView() {
               <section className="st-section">
                 <h2 className="st-section-label">Setup prompts</h2>
                 <div className="st-group st-anim-group">
-                  <div className="st-seg" role="tablist" aria-label="Setup prompts">
+                  <div className="st-seg st-seg-5" role="tablist" aria-label="Setup prompts">
                     {HARNESS_ITEMS.map((item) => (
                       <button
                         key={item.id}

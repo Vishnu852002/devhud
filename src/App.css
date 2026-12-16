@@ -752,6 +752,10 @@ body,
   border: 1px solid var(--border-subtle);
 }
 
+.st-seg-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
 .st-seg-btn {
   height: 26px;
   border: none;

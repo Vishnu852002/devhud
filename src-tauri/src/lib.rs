@@ -903,13 +903,13 @@ pub fn run() {
             }
 
             let show_item =
-                CheckMenuItem::with_id(app, "toggle", "Show HUD", true, true, None::<&str>)?;
-            let bring_front_item =
-                MenuItem::with_id(app, "bring_front", "Bring to Front", true, None::<&str>)?;
+                CheckMenuItem::with_id(app, "toggle", "Quick Reply (Alt+G)", true, true, None::<&str>)?;
+            let test_alert_item =
+                MenuItem::with_id(app, "test_alert", "Send Test Alert", true, None::<&str>)?;
             let click_through_item = CheckMenuItem::with_id(
                 app,
                 "click_through",
-                "Ghost Mode",
+                "Click-Through Mode",
                 true,
                 false,
                 None::<&str>,
@@ -923,7 +923,7 @@ pub fn run() {
                 app,
                 &[
                     &show_item,
-                    &bring_front_item,
+                    &test_alert_item,
                     &click_through_item,
                     &settings_item,
                     &sep,
@@ -940,7 +940,18 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "toggle" => toggle_hud(app, &show_item_menu),
-                    "bring_front" => force_show_hud(app, &show_item_menu),
+                    "test_alert" => {
+                        let _ = app.emit(
+                            "agent-event",
+                            serde_json::json!({
+                                "kind": "info",
+                                "repo": "devhud",
+                                "summary": "Test notification from tray",
+                                "actionable": false
+                            }),
+                        );
+                        force_show_hud(app, &show_item_menu);
+                    }
                     "click_through" => {
                         let next = !CLICK_THROUGH.load(Ordering::Relaxed);
                         CLICK_THROUGH.store(next, Ordering::Relaxed);
