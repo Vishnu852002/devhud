@@ -517,7 +517,9 @@ fn cli_on_path(bin: &str) -> bool {
 }
 
 fn home_dir() -> Option<std::path::PathBuf> {
-    dirs::home_dir()
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
 }
 
 fn codex_config_path() -> Result<std::path::PathBuf, String> {
@@ -580,7 +582,7 @@ fn install_harness_hook(harness: String) -> Result<String, String> {
     match harness.as_str() {
         "claude" => {
             let report = install_claude_hook()?;
-            Ok(report.message)
+            Ok(format!("Updated {}", report.path))
         }
         "codex" => {
             let path = codex_config_path()?;
