@@ -554,18 +554,14 @@ fn tray_action(app: tauri::AppHandle, action: String) {
             let _ = app.emit("hotkey-quick-reply", ());
         }
         "test_alert" => {
-            let _ = app.emit(
-                "agent-event",
-                serde_json::json!({
-                    "kind": "info",
-                    "repo": "devhud",
-                    "summary": "Test notification from tray",
-                    "actionable": false
-                }),
-            );
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-            }
+            let payload = serde_json::json!({
+                "kind": "info",
+                "repo": "devhud",
+                "summary": "Test notification from tray",
+                "actionable": false
+            })
+            .to_string();
+            let _ = app.emit("hud-alert", payload);
         }
         "click_through" => {
             let next = !CLICK_THROUGH.load(Ordering::Relaxed);
