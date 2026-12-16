@@ -229,9 +229,15 @@ fn show_hud_window(app: &tauri::AppHandle) {
 /// commits the new state, so the screenshot-free first frame shows the alert
 /// count instead of a placeholder pill.
 fn reveal_for_alert(app: &tauri::AppHandle, payload: String) {
+    let already_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
     let _ = app.emit("hud-alert", payload);
-    std::thread::sleep(Duration::from_millis(200));
-    show_hud_window(app);
+    if !already_visible {
+        std::thread::sleep(Duration::from_millis(200));
+        show_hud_window(app);
+    }
 }
 
 fn force_show_hud(app: &tauri::AppHandle, show_item: &CheckMenuItem<tauri::Wry>) {
@@ -794,31 +800,62 @@ fn normalize_event_payload(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return body.to_string();
     };
-    let Some(event) = value.get("hook_event_name").and_then(Value::as_str) else {
-        return body.to_string();
-    };
+    if let Some(event) = value.get("hook_event_name").and_then(Value::as_str) {
+        let summary = match event {
+            "Stop" => "Claude finished responding".to_string(),
+            "Notification" => value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Claude needs attention")
+                .to_string(),
+            "PermissionRequest" => match value.get("tool_name").and_then(Value::as_str) {
+                Some(tool) => format!("Permission needed: {tool}"),
+                None => "Permission needed".to_string(),
+            },
+            other => format!("Claude: {other}"),
+        };
 
-    let summary = match event {
-        "Stop" => "Claude finished responding".to_string(),
-        "Notification" => value
-            .get("message")
+        return json!({
+            "kind": "agent",
+            "repo": "claude",
+            "summary": summary,
+            "actionable": event == "PermissionRequest",
+        })
+        .to_string();
+    }
+
+    if value.get("title").is_some() || value.get("agent").is_some() {
+        let repo = value
+            .get("agent")
             .and_then(Value::as_str)
-            .unwrap_or("Claude needs attention")
-            .to_string(),
-        "PermissionRequest" => match value.get("tool_name").and_then(Value::as_str) {
-            Some(tool) => format!("Permission needed: {tool}"),
-            None => "Permission needed".to_string(),
-        },
-        other => format!("Claude: {other}"),
-    };
+            .or_else(|| value.get("repo").and_then(Value::as_str))
+            .unwrap_or("agent");
+        let title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("summary").and_then(Value::as_str))
+            .unwrap_or("Update");
+        let detail = value.get("body").and_then(Value::as_str);
+        let summary = match detail {
+            Some(d) if !d.is_empty() && d != title => format!("{title} — {d}"),
+            _ => title.to_string(),
+        };
+        let raw_kind = value.get("kind").and_then(Value::as_str).unwrap_or("info");
+        let actionable = value
+            .get("actionable")
+            .and_then(Value::as_bool)
+            .unwrap_or(raw_kind == "approval");
 
-    json!({
-        "kind": "agent",
-        "repo": "claude",
-        "summary": summary,
-        "actionable": event == "PermissionRequest",
-    })
-    .to_string()
+        return json!({
+            "kind": "agent",
+            "repo": repo,
+            "summary": summary,
+            "actionable": actionable,
+        })
+        .to_string();
+    }
+
+    body.to_string()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
