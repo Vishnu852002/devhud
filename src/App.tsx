@@ -108,6 +108,35 @@ function App() {
   const [sessions, setSessions] = useState<TargetSession[]>([]);
   const [selectedHarness, setSelectedHarness] = useState<HarnessId>("auto");
   const [selectedHwnd, setSelectedHwnd] = useState<number>(0);
+  const [registeredHarnesses, setRegisteredHarnesses] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("devhud.registeredHarnesses");
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const registerHarness = useCallback((name?: string) => {
+    if (!name) return;
+    const lower = name.toLowerCase();
+    const match = KNOWN_HARNESSES.find(
+      (h) => h.id !== "auto" && lower.includes(h.id)
+    );
+    if (!match) return;
+    setRegisteredHarnesses((prev) => {
+      if (prev.includes(match.id)) return prev;
+      const next = [...prev, match.id];
+      try {
+        localStorage.setItem("devhud.registeredHarnesses", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    alerts.forEach((a) => registerHarness(a.repo));
+  }, [alerts, registerHarness]);
   const [listening, setListening] = useState(false);
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
@@ -652,6 +681,13 @@ function playChime(actionable: boolean) {
     commitAlerts(alerts.filter((a) => a.id !== alert.id));
   };
 
+  const visibleHarnesses = KNOWN_HARNESSES.filter(
+    (h) =>
+      h.id === "auto" ||
+      registeredHarnesses.includes(h.id) ||
+      sessions.some((s) => s.harness === h.id)
+  );
+
   const matchingSessions =
     selectedHarness === "auto"
       ? sessions
@@ -820,7 +856,7 @@ function playChime(actionable: boolean) {
             {replyOpen && (
               <div className="hud-reply-wrap">
                 <div className="hud-target-bar" role="group" aria-label="Target harness">
-                  {KNOWN_HARNESSES.map((h) => {
+                  {visibleHarnesses.map((h) => {
                     const hasLive =
                       h.id === "auto" ||
                       sessions.some((s) => s.harness === h.id);
@@ -828,7 +864,7 @@ function playChime(actionable: boolean) {
                       <button
                         key={h.id}
                         type="button"
-                        className={`hud-target-pill ${
+                        className={`hud-target-icon-btn ${
                           selectedHarness === h.id ? "is-active" : ""
                         } ${hasLive ? "is-live" : ""}`}
                         onClick={() => {
@@ -838,16 +874,21 @@ function playChime(actionable: boolean) {
                         title={
                           h.id === "auto"
                             ? "Auto (last active window)"
-                            : `${h.label}${hasLive ? " (running)" : ""}`
+                            : `${h.label}${hasLive ? " — running" : " — registered"}`
                         }
+                        aria-label={h.label}
                       >
-                        <HarnessIcon id={h.id} size={12} />
-                        <span>{h.label}</span>
+                        <HarnessIcon id={h.id} size={14} />
                       </button>
                     );
                   })}
+                  {visibleHarnesses.length === 1 && (
+                    <span className="hud-target-hint">
+                      Send an event from an agent to register it
+                    </span>
+                  )}
                 </div>
-                {matchingSessions.length > 0 && (
+                {matchingSessions.length > 1 && (
                   <select
                     className="hud-session-select"
                     value={selectedHwnd}
