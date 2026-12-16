@@ -43,6 +43,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
+    "publisher": "Vishnu Veenadharan",
+    "shortDescription": "Lightweight developer notification HUD",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -50,5 +53,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE3M0JEMzJBQ0Y5Qzc5QUMKUldTc2VaelBLdE03cHdvZitjdStuWjN1dEF1dGR6T1ZMeGRPTkF1QkN2TThmd2tzVDYxNkVpdlAK",
+      "endpoints": [
+        "https://github.com/Vishnu852002/devhud/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
