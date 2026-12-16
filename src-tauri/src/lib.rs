@@ -600,6 +600,15 @@ fn install_harness_hook(harness: String) -> Result<String, String> {
             if existing.contains(DEVHUD_EVENT_URL) {
                 return Ok("Codex is already connected to devhud.".to_string());
             }
+            if existing.lines().any(|line| {
+                let trimmed = line.trim_start();
+                trimmed.starts_with("notify") && trimmed[6..].trim_start().starts_with('=')
+            }) {
+                return Err(
+                    "~/.codex/config.toml already has a `notify` hook. Use the Codex setup prompt below instead so devhud doesn't overwrite it."
+                        .to_string(),
+                );
+            }
             let snippet = format!(
                 "# devhud notifications\nnotify = [\"powershell\", \"-NoProfile\", \"-Command\", \"Invoke-RestMethod -Uri '{DEVHUD_EVENT_URL}' -Method Post -ContentType 'application/json' -Body (ConvertTo-Json @{{ agent = 'Codex'; title = 'Task update'; body = ($args -join ' '); kind = 'info' }}) | Out-Null\"]\n"
             );
