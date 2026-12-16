@@ -26,6 +26,20 @@ export interface HarnessItem {
 /** Oldest non-actionable rows are dropped first; approvals are never dropped. */
 export const MAX_QUEUE = 200;
 
+export const UNIVERSAL_SETUP_PROMPT = `devhud is a lightweight local developer notification HUD running on http://127.0.0.1:4789. It shows non-intrusive alerts when you finish a task, hit an error, or need my approval.
+
+Set up devhud notifications for yourself in this environment:
+- Send a POST request to http://127.0.0.1:4789/event with JSON:
+  {"agent":"<your name>","title":"<short 1-line summary>","body":"<optional details>","kind":"info" | "approval"}
+- Use "kind":"approval" whenever you need my permission or decision before continuing.
+- Optionally poll GET http://127.0.0.1:4789/reply to receive my quick replies or Approve/Deny decisions.`;
+
+export interface HarnessStatusItem {
+  id: string;
+  installed: boolean;
+  connected: boolean;
+}
+
 export const HARNESS_ITEMS: HarnessItem[] = [
   {
     id: "codex",
@@ -57,10 +71,10 @@ export const HARNESS_ITEMS: HarnessItem[] = [
   },
   {
     id: "grok-bot-others",
-    name: "Grok Bot & others",
-    transport: "Setup prompt",
-    subtitle: "Paste into any bot or agent",
-    snippet: `Connect this bot to my local devhud notification bar at http://127.0.0.1:4789. Send alerts via POST /event with {"kind":"agent","repo":"<bot name>","summary":"<1-line status>","actionable":true}, and optionally poll GET /reply for my quick replies or Approve/Deny decisions.`,
+    name: "Other tools & bots",
+    transport: "Universal prompt",
+    subtitle: "DeepSeek, Qwen, Pi, OMP, Grok Bot, etc.",
+    snippet: UNIVERSAL_SETUP_PROMPT,
   },
 ];
 
