@@ -2,12 +2,11 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { check } from "@tauri-apps/plugin-updater";
-import { Copy, Check, ChevronRight, ChevronDown } from "lucide-react";
+import { Copy, Check } from "lucide-react";
 import {
   AnimationMode,
   HARNESS_ITEMS,
   HarnessStatusItem,
-  UNIVERSAL_SETUP_PROMPT,
   readStoredBool,
   readStoredAnimationMode,
 } from "./types";
@@ -75,14 +74,13 @@ export function SettingsView() {
     readStoredAnimationMode
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [expandedHarness, setExpandedHarness] = useState<string | null>(null);
+  const [promptTab, setPromptTab] = useState<string>(HARNESS_ITEMS[0].id);
   const [harnessStatuses, setHarnessStatuses] = useState<
     Record<string, HarnessStatusItem>
   >({});
   const [connectingHarness, setConnectingHarness] = useState<string | null>(
     null
   );
-  const [expandedAuto, setExpandedAuto] = useState<string | null>(null);
   const [testPing, setTestPing] = useState<
     "idle" | "sending" | "sent" | "error"
   >("idle");
@@ -351,56 +349,98 @@ export function SettingsView() {
           </div>
         )}
 
-        {tab === "integrations" && (
-          <div className="st-stack">
-            <section className="st-section">
-              <h2 className="st-section-label">Supported tools</h2>
-              <div className="st-group">
-                {[
-                  {
-                    id: "claude",
-                    name: "Claude Code",
-                    subtitle: "CLI & ~/.claude/settings.json",
-                  },
-                  {
-                    id: "codex",
-                    name: "Codex",
-                    subtitle: "CLI & ~/.codex/config.toml",
-                  },
-                  {
-                    id: "opencode",
-                    name: "OpenCode",
-                    subtitle: "CLI & ~/.config/opencode/opencode.json",
-                  },
-                ].map((tool) => {
-                  const st = harnessStatuses[tool.id];
-                  const installed = st?.installed ?? false;
-                  const connected = st?.connected ?? false;
-                  const isConnecting = connectingHarness === tool.id;
-                  const isOpen = expandedAuto === tool.id;
-                  return (
-                    <div key={tool.id} className="st-acc-item">
-                      <div className="st-row st-acc-row">
-                        <button
-                          type="button"
-                          className="st-acc-trigger"
-                          aria-expanded={isOpen}
-                          onClick={() =>
-                            setExpandedAuto((curr) =>
-                              curr === tool.id ? null : tool.id
-                            )
-                          }
-                        >
-                          {isOpen ? (
-                            <ChevronDown size={14} className="st-chev" />
-                          ) : (
-                            <ChevronRight size={14} className="st-chev" />
-                          )}
-                          <span className="st-row-text">
-                            <span className="st-row-title">{tool.name}</span>
-                            <span className="st-row-sub">{tool.subtitle}</span>
-                          </span>
-                        </button>
+        {tab === "integrations" && (() => {
+          const activePrompt =
+            HARNESS_ITEMS.find((item) => item.id === promptTab) ??
+            HARNESS_ITEMS[0];
+          const shortLabels: Record<string, string> = {
+            codex: "Codex",
+            opencode: "OpenCode",
+            "hermes-openclaw": "Hermes",
+            "cursor-grok": "Cursor",
+            "grok-bot-others": "Other",
+          };
+          return (
+            <div className="st-stack">
+              <section className="st-section">
+                <h2 className="st-section-label">Setup prompts</h2>
+                <div className="st-group st-anim-group">
+                  <div className="st-seg" role="tablist" aria-label="Setup prompts">
+                    {HARNESS_ITEMS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activePrompt.id === item.id}
+                        className={`st-seg-btn ${
+                          activePrompt.id === item.id ? "is-active" : ""
+                        }`}
+                        onClick={() => setPromptTab(item.id)}
+                      >
+                        {shortLabels[item.id] ?? item.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="st-row" style={{ padding: "8px 2px 6px" }}>
+                    <div className="st-row-text">
+                      <div className="st-row-title">{activePrompt.name}</div>
+                      <div className="st-row-sub">{activePrompt.subtitle}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`st-btn ${
+                        copiedId === activePrompt.id ? "is-ok" : ""
+                      }`}
+                      onClick={() =>
+                        copySnippet(activePrompt.id, activePrompt.snippet)
+                      }
+                    >
+                      {copiedId === activePrompt.id ? (
+                        <Check size={12} />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                      <span>
+                        {copiedId === activePrompt.id ? "Copied" : "Copy"}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="st-snippet-wrap" style={{ padding: "0 2px 2px" }}>
+                    <code className="st-snippet">{activePrompt.snippet}</code>
+                  </div>
+                </div>
+              </section>
+
+              <section className="st-section">
+                <h2 className="st-section-label">1-click setup (experimental)</h2>
+                <div className="st-group">
+                  {[
+                    {
+                      id: "claude",
+                      name: "Claude Code",
+                      subtitle: "CLI & ~/.claude/settings.json",
+                    },
+                    {
+                      id: "codex",
+                      name: "Codex",
+                      subtitle: "CLI & ~/.codex/config.toml",
+                    },
+                    {
+                      id: "opencode",
+                      name: "OpenCode",
+                      subtitle: "CLI & ~/.config/opencode/opencode.json",
+                    },
+                  ].map((tool) => {
+                    const st = harnessStatuses[tool.id];
+                    const installed = st?.installed ?? false;
+                    const connected = st?.connected ?? false;
+                    const isConnecting = connectingHarness === tool.id;
+                    return (
+                      <div key={tool.id} className="st-row">
+                        <div className="st-row-text">
+                          <div className="st-row-title">{tool.name}</div>
+                          <div className="st-row-sub">{tool.subtitle}</div>
+                        </div>
                         <button
                           type="button"
                           className={`st-btn ${
@@ -422,98 +462,17 @@ export function SettingsView() {
                             : "Not installed"}
                         </button>
                       </div>
-                      {isOpen && (
-                        <div className="st-acc-body">
-                          <pre className="st-snippet">
-                            {UNIVERSAL_SETUP_PROMPT}
-                          </pre>
-                          <div style={{ marginTop: "6px", textAlign: "right" }}>
-                            <button
-                              type="button"
-                              className={`st-btn ${
-                                copiedId === `manual-${tool.id}` ? "is-ok" : ""
-                              }`}
-                              onClick={() =>
-                                copySnippet(
-                                  `manual-${tool.id}`,
-                                  UNIVERSAL_SETUP_PROMPT
-                                )
-                              }
-                            >
-                              {copiedId === `manual-${tool.id}` ? (
-                                <>
-                                  <Check size={12} /> Copied
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={12} /> Copy manual prompt
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="st-section">
-              <h2 className="st-section-label">Other harnesses</h2>
-              <div className="st-group">
-                {HARNESS_ITEMS.map((item) => {
-                  const isOpen = expandedHarness === item.id;
-                  return (
-                    <div key={item.id} className="st-acc-item">
-                      <div className="st-row st-acc-row">
-                        <button
-                          type="button"
-                          className="st-acc-trigger"
-                          aria-expanded={isOpen}
-                          onClick={() =>
-                            setExpandedHarness((curr) =>
-                              curr === item.id ? null : item.id
-                            )
-                          }
-                        >
-                          {isOpen ? (
-                            <ChevronDown size={14} className="st-chev" />
-                          ) : (
-                            <ChevronRight size={14} className="st-chev" />
-                          )}
-                          <span className="st-row-text">
-                            <span className="st-row-title">{item.name}</span>
-                            <span className="st-row-sub">{item.subtitle}</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`st-btn ${
-                            copiedId === item.id ? "is-ok" : ""
-                          }`}
-                          onClick={() => copySnippet(item.id, item.snippet)}
-                        >
-                          {copiedId === item.id ? (
-                            <Check size={12} />
-                          ) : (
-                            <Copy size={12} />
-                          )}
-                          <span>{copiedId === item.id ? "Copied" : "Copy"}</span>
-                        </button>
-                      </div>
-                      {isOpen && (
-                        <div className="st-snippet-wrap">
-                          <code className="st-snippet">{item.snippet}</code>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          </div>
-        )}
+                    );
+                  })}
+                </div>
+                <p className="st-note">
+                  Edits local config files directly. If your tool already has
+                  custom hooks, use the setup prompt above instead.
+                </p>
+              </section>
+            </div>
+          );
+        })()}
       </main>
     </div>
   );
