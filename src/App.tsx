@@ -17,9 +17,12 @@ import {
   ChevronUp,
   Mic,
   Send,
+  Square,
+  Copy,
 } from "lucide-react";
 import { SettingsView } from "./SettingsView";
 import { KNOWN_HARNESSES, HarnessIcon, HarnessId } from "./HarnessIcons";
+import { CheckDrawIcon, IconSwap } from "./Motion";
 
 interface TargetSession {
   hwnd: number;
@@ -57,6 +60,14 @@ const GENIE_OPEN_MS = 380;
 const GENIE_CLOSE_MS = 300;
 const SUBTLE_OPEN_MS = 170;
 const SUBTLE_CLOSE_MS = 130;
+const DISMISS_COLLAPSE_MS = 180;
+const CONFIRM_HOLD_MS = 240;
+
+const KIND_LABELS: Record<AlertKind, string> = {
+  ci: "CI",
+  pr: "Pull request",
+  agent: "Agent",
+};
 
 function AlertGlyph({ kind }: { kind: AlertKind }) {
   if (kind === "ci") {
@@ -155,6 +166,11 @@ function App() {
   );
   const [viewportW, setViewportW] = useState<number>(() => window.innerWidth);
   const [showAllActivity, setShowAllActivity] = useState(false);
+  const [dismissingIds, setDismissingIds] = useState<Set<string>>(() => new Set());
+  const [decidingMap, setDecidingMap] = useState<Record<string, "approve" | "deny">>({});
+  const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
+  const [copiedAlertId, setCopiedAlertId] = useState<string | null>(null);
+  const [replySent, setReplySent] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -162,6 +178,8 @@ function App() {
   const panelRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const phaseTimerRef = useRef<number | null>(null);
+  const replySentTimerRef = useRef<number | null>(null);
+  const alertsRef = useRef<HudAlert[]>(alerts);
   const phaseRef = useRef<HudPhase>(phase);
   const animModeRef = useRef<AnimationMode>(animMode);
   const interactiveRef = useRef<boolean>(interactive);
@@ -169,6 +187,8 @@ function App() {
   const replyTextRef = useRef(replyText);
   const voiceOnRef = useRef(voiceOn);
   const voiceModeRef = useRef(voiceMode);
+
+  alertsRef.current = alerts;
 
   phaseRef.current = phase;
   animModeRef.current = animMode;
@@ -203,14 +223,20 @@ function App() {
 
   const finishClose = useCallback(() => {
     clearPhaseTimer();
+    if (replySentTimerRef.current !== null) {
+      window.clearTimeout(replySentTimerRef.current);
+      replySentTimerRef.current = null;
+    }
     phaseRef.current = "collapsed";
     interactiveRef.current = false;
     setPhase("collapsed");
     setInteractive(false);
     setReplyOpen(false);
+    setReplySent(false);
     setListening(false);
     setGenieCapture(null);
     setShowAllActivity(false);
+    setExpandedAlertId(null);
     invoke("set_hud_focusable", { focusable: false }).catch(() => {});
   }, []);
 
@@ -478,7 +504,7 @@ function App() {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [panelVisible, alerts, toast, latestElapsed, showAllActivity]);
+  }, [panelVisible, alerts, toast, latestElapsed, showAllActivity, expandedAlertId, dismissingIds.size]);
 
   useEffect(() => {
     if (alerts.length === 0) return;
@@ -680,23 +706,72 @@ function playChime(actionable: boolean) {
     }
   };
 
-  /** Animate the HUD away when the queue empties; the window hides after the close. */
-  const commitAlerts = (remaining: HudAlert[]) => {
-    if (remaining.length === 0 && phaseRef.current !== "collapsed") {
-      closeHud();
-    }
-    setAlerts(remaining);
-  };
+  const removeAlertsById = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      const remaining = alertsRef.current.filter((a) => !idSet.has(a.id));
+      alertsRef.current = remaining;
+      setDismissingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+      setDecidingMap((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      if (remaining.length === 0 && phaseRef.current !== "collapsed") {
+        closeHud();
+      }
+      setAlerts(remaining);
+    },
+    [closeHud]
+  );
+
+  const collapseAndRemove = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const delay = reducedMotion ? 100 : DISMISS_COLLAPSE_MS;
+      setExpandedAlertId((curr) => (curr && ids.includes(curr) ? null : curr));
+      setDismissingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      window.setTimeout(() => removeAlertsById(ids), delay);
+    },
+    [reducedMotion, removeAlertsById]
+  );
 
   const dismiss = (id: string) => {
-    commitAlerts(alerts.filter((a) => a.id !== id));
+    if (dismissingIds.has(id)) return;
+    collapseAndRemove([id]);
   };
 
   const clearActivity = () => {
-    commitAlerts(alerts.filter((a) => a.actionable));
+    const ids = alerts
+      .filter((a) => !a.actionable && !dismissingIds.has(a.id))
+      .map((a) => a.id);
+    collapseAndRemove(ids);
+  };
+
+  const copyAlertSummary = async (alert: HudAlert) => {
+    try {
+      await navigator.clipboard.writeText(`${alert.repo}: ${alert.summary}`);
+      setCopiedAlertId(alert.id);
+      window.setTimeout(
+        () => setCopiedAlertId((prev) => (prev === alert.id ? null : prev)),
+        1500
+      );
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const handleDecision = (alert: HudAlert, decision: "approve" | "deny") => {
+    if (decidingMap[alert.id] || dismissingIds.has(alert.id)) return;
+    setDecidingMap((prev) => ({ ...prev, [alert.id]: decision }));
     invoke("send_hud_reply", {
       payload: JSON.stringify({
         type: "decision",
@@ -706,7 +781,8 @@ function playChime(actionable: boolean) {
       }),
     }).catch(() => {});
     showToast(decision === "approve" ? "Approved" : "Denied");
-    commitAlerts(alerts.filter((a) => a.id !== alert.id));
+    const holdMs = reducedMotion ? 80 : 200;
+    window.setTimeout(() => collapseAndRemove([alert.id]), holdMs);
   };
 
   const visibleHarnesses = KNOWN_HARNESSES.filter(
@@ -723,6 +799,7 @@ function playChime(actionable: boolean) {
 
   const submitReply = (e: React.FormEvent) => {
     e.preventDefault();
+    if (replySent) return;
     const text = replyText.trim();
     if (!text) return;
     const effectiveHwnd =
@@ -743,7 +820,15 @@ function playChime(actionable: boolean) {
     }).catch(() => {});
     showToast("Sent");
     setReplyText("");
-    closeHud();
+    setReplySent(true);
+    if (replySentTimerRef.current !== null) {
+      window.clearTimeout(replySentTimerRef.current);
+    }
+    replySentTimerRef.current = window.setTimeout(() => {
+      replySentTimerRef.current = null;
+      setReplySent(false);
+      closeHud();
+    }, reducedMotion ? 100 : CONFIRM_HOLD_MS);
   };
 
   const handlePanelAnimationEnd = () => {
@@ -766,59 +851,135 @@ function playChime(actionable: boolean) {
   const showDomVisor = !isGenieActive && !awaitingGenieFrame;
   const finalClose = isClosing && alerts.length === 0;
 
-  const renderAlert = (alert: HudAlert) => (
-    <div
-      key={alert.id}
-      className={`feed-item ${alert.actionable ? "is-approval" : ""}`}
-      data-kind={alert.kind}
-    >
-      <AlertGlyph kind={alert.kind} />
-      <div className="feed-body">
-        <div className="feed-title">
-          {alert.summary}
-          {(alert.count ?? 1) > 1 && (
-            <span className="feed-count">×{alert.count}</span>
-          )}
-        </div>
-        <div className="feed-meta">
-          <span className="feed-source">{alert.repo}</span>
-          <span className="feed-sep"> · </span>
-          <span className="feed-age">
-            {formatElapsed(now - alert.createdAt)}
-          </span>
-        </div>
-        {alert.actionable && (
-          <div className="feed-actions">
-            <button
-              type="button"
-              className="feed-btn feed-btn-approve"
-              onClick={() => handleDecision(alert, "approve")}
-            >
-              Approve
-            </button>
-            <button
-              type="button"
-              className="feed-btn feed-btn-deny"
-              onClick={() => handleDecision(alert, "deny")}
-            >
-              Deny
-            </button>
+  const renderAlert = (alert: HudAlert) => {
+    const isDismissing = dismissingIds.has(alert.id);
+    const decision = decidingMap[alert.id];
+    const isDetailOpen = expandedAlertId === alert.id;
+    const isCopied = copiedAlertId === alert.id;
+    const isStacked =
+      !alert.actionable &&
+      !showAllActivity &&
+      activity.length > 2 &&
+      dismissingIds.size === 0;
+
+    return (
+      <div
+        key={alert.id}
+        className={`feed-item-wrap ${isDismissing ? "is-dismissing" : ""}`}
+      >
+        <div className="feed-item-inner">
+          <div
+            className={`feed-item ${alert.actionable ? "is-approval" : "is-expandable"} ${
+              isDetailOpen ? "is-detail-open" : ""
+            }`}
+            data-kind={alert.kind}
+            onClick={() => {
+              if (alert.actionable) return;
+              if (isStacked) {
+                setShowAllActivity(true);
+                return;
+              }
+              setExpandedAlertId((curr) => (curr === alert.id ? null : alert.id));
+            }}
+          >
+            <AlertGlyph kind={alert.kind} />
+            <div className="feed-body">
+              <div className="feed-title">
+                {alert.summary}
+                {(alert.count ?? 1) > 1 && (
+                  <span className="feed-count">×{alert.count}</span>
+                )}
+              </div>
+              <div className="feed-meta">
+                <span className="feed-source">{alert.repo}</span>
+                <span className="feed-sep"> · </span>
+                <span className="feed-age">
+                  {formatElapsed(now - alert.createdAt)}
+                </span>
+              </div>
+              <div className={`hud-expand ${isDetailOpen ? "is-open" : ""}`}>
+                <div className="hud-expand-inner">
+                  <div className="feed-details">
+                    <div className="feed-details-meta">
+                      <span className="feed-kind-pill">
+                        {KIND_LABELS[alert.kind]}
+                      </span>
+                      <span>
+                        {new Date(alert.createdAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`feed-copy-btn ${
+                        isCopied ? "is-ok is-confirming" : ""
+                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        copyAlertSummary(alert);
+                      }}
+                    >
+                      <IconSwap activeKey={isCopied ? "copied" : "copy"}>
+                        {isCopied ? (
+                          <CheckDrawIcon size={11} />
+                        ) : (
+                          <Copy size={11} />
+                        )}
+                      </IconSwap>
+                      <span>{isCopied ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {alert.actionable && (
+                <div className="feed-actions">
+                  <button
+                    type="button"
+                    className={`feed-btn feed-btn-approve ${
+                      decision === "approve" ? "is-confirming" : ""
+                    }`}
+                    disabled={Boolean(decision)}
+                    onClick={() => handleDecision(alert, "approve")}
+                  >
+                    {decision === "approve" && <CheckDrawIcon size={11} />}
+                    <span>{decision === "approve" ? "Approved" : "Approve"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`feed-btn feed-btn-deny ${
+                      decision === "deny" ? "is-confirming" : ""
+                    }`}
+                    disabled={Boolean(decision)}
+                    onClick={() => handleDecision(alert, "deny")}
+                  >
+                    {decision === "deny" && <CheckDrawIcon size={11} />}
+                    <span>{decision === "deny" ? "Denied" : "Deny"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+            {!alert.actionable && (
+              <button
+                type="button"
+                className="feed-dismiss"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismiss(alert.id);
+                }}
+                title="Dismiss"
+                aria-label="Dismiss notification"
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
-        )}
+        </div>
       </div>
-      {!alert.actionable && (
-        <button
-          type="button"
-          className="feed-dismiss"
-          onClick={() => dismiss(alert.id)}
-          title="Dismiss"
-          aria-label="Dismiss notification"
-        >
-          <X size={12} />
-        </button>
-      )}
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -851,11 +1012,16 @@ function playChime(actionable: boolean) {
         {hasAlerts && !toast && (
           <span className="hud-timer">{latestElapsed}</span>
         )}
-        {isVisibleSurface ? (
-          <ChevronUp size={11} className="hud-chev is-visible" />
-        ) : (
-          <ChevronDown size={11} className="hud-chev" />
-        )}
+        <IconSwap
+          activeKey={isVisibleSurface ? "up" : "down"}
+          className={`hud-chev ${isVisibleSurface ? "is-visible" : ""}`}
+        >
+          {isVisibleSurface ? (
+            <ChevronUp size={11} />
+          ) : (
+            <ChevronDown size={11} />
+          )}
+        </IconSwap>
       </button>
 
       {panelVisible && (
@@ -916,25 +1082,29 @@ function playChime(actionable: boolean) {
                     </span>
                   )}
                 </div>
-                {matchingSessions.length > 1 && (
-                  <select
-                    className="hud-session-select"
-                    value={selectedHwnd}
-                    onChange={(e) => setSelectedHwnd(Number(e.target.value))}
-                    aria-label="Target session"
-                  >
-                    <option value={0}>
-                      {selectedHarness === "auto"
-                        ? "Auto (last active window)"
-                        : `First ${selectedHarness} window (${matchingSessions.length} open)`}
-                    </option>
-                    {matchingSessions.map((s) => (
-                      <option key={s.hwnd} value={s.hwnd}>
-                        {s.title}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <div className={`hud-expand ${matchingSessions.length > 1 ? "is-open" : ""}`}>
+                  <div className="hud-expand-inner">
+                    {matchingSessions.length > 1 && (
+                      <select
+                        className="hud-session-select"
+                        value={selectedHwnd}
+                        onChange={(e) => setSelectedHwnd(Number(e.target.value))}
+                        aria-label="Target session"
+                      >
+                        <option value={0}>
+                          {selectedHarness === "auto"
+                            ? "Auto (last active window)"
+                            : `First ${selectedHarness} window (${matchingSessions.length} open)`}
+                        </option>
+                        {matchingSessions.map((s) => (
+                          <option key={s.hwnd} value={s.hwnd}>
+                            {s.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
                 <form className="hud-reply" onSubmit={submitReply}>
                   <button
                     type="button"
@@ -943,7 +1113,13 @@ function playChime(actionable: boolean) {
                     title={voiceMode === "hold" ? "Hold Alt+V or click to dictate" : "Toggle voice (Alt+V)"}
                     aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
                   >
-                    <Mic size={13} />
+                    <IconSwap activeKey={listening ? "stop" : "mic"}>
+                      {listening ? (
+                        <Square size={9} fill="currentColor" />
+                      ) : (
+                        <Mic size={13} />
+                      )}
+                    </IconSwap>
                   </button>
                   <input
                     ref={inputRef}
@@ -958,8 +1134,22 @@ function playChime(actionable: boolean) {
                           : `Message ${selectedHarness}...`
                     }
                   />
-                  <button type="submit" className="hud-icon-btn" title="Send">
-                    <Send size={13} />
+                  <button
+                    type="submit"
+                    className={`hud-icon-btn ${
+                      replySent ? "is-ok is-confirming" : ""
+                    }`}
+                    disabled={replySent}
+                    title={replySent ? "Sent" : "Send"}
+                    aria-label={replySent ? "Reply sent" : "Send reply"}
+                  >
+                    <IconSwap activeKey={replySent ? "sent" : "send"}>
+                      {replySent ? (
+                        <CheckDrawIcon size={13} />
+                      ) : (
+                        <Send size={13} />
+                      )}
+                    </IconSwap>
                   </button>
                 </form>
               </div>
@@ -989,6 +1179,12 @@ function playChime(actionable: boolean) {
                     <div
                       className={`hud-feed ${
                         showAllActivity ? "is-expanded" : ""
+                      } ${
+                        !showAllActivity &&
+                        activity.length > 2 &&
+                        dismissingIds.size === 0
+                          ? "is-stacked"
+                          : ""
                       }`}
                     >
                       {visibleActivity.map(renderAlert)}
