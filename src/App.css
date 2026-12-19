@@ -1031,8 +1031,20 @@ body,
 }
 
 .st-version {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   font-size: 11.5px;
   color: var(--text-faint);
+}
+
+.st-version a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.st-version a:hover {
+  text-decoration: underline;
 }
 
 .st-link-btn {

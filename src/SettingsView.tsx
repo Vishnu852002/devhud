@@ -374,9 +374,19 @@ export function SettingsView() {
             </section>
 
             <div className="st-meta-row">
-              <span className="st-version">
-                devhud 0.1.0 · Alt+G quick reply
-              </span>
+              <div className="st-version">
+                <span>devhud v0.2.0 · Alt+G quick reply</span>
+                <span>
+                  made with ❤️ by{" "}
+                  <a
+                    href="https://github.com/Vishnu852002"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Vishnu
+                  </a>
+                </span>
+              </div>
               <div style={{ display: "flex", gap: "12px" }}>
                 <button
                   type="button"
