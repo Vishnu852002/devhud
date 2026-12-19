@@ -63,6 +63,14 @@ const SUBTLE_CLOSE_MS = 130;
 const DISMISS_COLLAPSE_MS = 180;
 const CONFIRM_HOLD_MS = 240;
 
+function joinDictation(left: string, right: string): string {
+  const a = left.trimEnd();
+  const b = right.trimStart();
+  if (!a) return b;
+  if (!b) return a;
+  return `${a} ${b}`;
+}
+
 const KIND_LABELS: Record<AlertKind, string> = {
   ci: "CI",
   pr: "Pull request",
@@ -581,57 +589,80 @@ function App() {
 
   useEffect(() => {
     if (!listening) return;
-    type SpeechRecognitionCtor = new () => {
-      continuous: boolean;
-      interimResults: boolean;
-      lang: string;
-      onresult:
-        | ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
-        | null;
-      onerror: (() => void) | null;
-      onend: (() => void) | null;
-      start: () => void;
-      stop: () => void;
-    };
-    const win = window as unknown as {
-      SpeechRecognition?: SpeechRecognitionCtor;
-      webkitSpeechRecognition?: SpeechRecognitionCtor;
-    };
-    const Recognition = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!Recognition) {
-      setListening(false);
-      return;
-    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    let committed = replyTextRef.current.trim();
+    let partial = "";
 
-    const recognition = new Recognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = "en-US";
-    recognition.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((res) => res[0]?.transcript ?? "")
-        .join("")
-        .trim();
-      if (transcript) {
-        setReplyText(transcript);
-      }
+    const apply = () => {
+      const next = joinDictation(committed, partial);
+      if (!next) return;
+      replyTextRef.current = next;
+      setReplyText(next);
     };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
 
-    try {
-      recognition.start();
-    } catch {
-      setListening(false);
-    }
+    const stop = () => {
+      if (disposed) return;
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+      invoke("stop_voice_dictation").catch(() => {});
+    };
 
-    return () => {
+    listen<string>("voice-dictation", (event) => {
+      if (disposed) return;
+      let payload: { kind?: string; text?: string; message?: string };
       try {
-        recognition.stop();
+        payload = JSON.parse(event.payload);
       } catch {
-        // ignore stop errors
+        return;
       }
-    };
+      if (payload.kind === "partial") {
+        partial = payload.text?.trim() ?? "";
+        apply();
+      } else if (payload.kind === "final") {
+        const text = payload.text?.trim() ?? "";
+        if (!text) return;
+        committed = joinDictation(committed, text);
+        partial = "";
+        apply();
+      } else if (payload.kind === "error") {
+        console.error("devhud voice:", payload.message ?? "dictation failed");
+        const detail = payload.message ?? "";
+        showToast(
+          /audio|input device|microphone|micro/i.test(detail)
+            ? "No microphone found"
+            : "Voice unavailable"
+        );
+        stop();
+        setListening(false);
+      } else if (payload.kind === "closed") {
+        stop();
+        setListening(false);
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+          invoke("stop_voice_dictation").catch(() => {});
+          return;
+        }
+        unlisten = fn;
+        invoke("start_voice_dictation").catch(() => {
+          if (disposed) return;
+          showToast("Voice unavailable");
+          stop();
+          setListening(false);
+        });
+      })
+      .catch(() => {
+        if (disposed) return;
+        showToast("Voice unavailable");
+        stop();
+        setListening(false);
+      });
+
+    return stop;
   }, [listening]);
 
 function playChime(actionable: boolean) {

@@ -1,11 +1,12 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tauri::{
     Emitter, Manager,
@@ -37,7 +38,10 @@ static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
 static VOICE_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Tracks whether `Alt+V` is currently held down so auto-repeat presses are ignored.
 static VOICE_KEY_HELD: AtomicBool = AtomicBool::new(false);
+static VOICE_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static VOICE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct HudAnchor {
     last_x: i32,
@@ -56,6 +60,8 @@ const REPLY_HOTKEYS: [(&str, &str); 2] = [
 
 /// Tray icon id, so commands can reach the icon that `setup` created.
 const TRAY_ID: &str = "main";
+
+const VOICE_DICTATION_SCRIPT: &str = include_str!("voice_dictation.ps1");
 
 /// Where agents and hooks deliver events into the HUD.
 const DEVHUD_EVENT_URL: &str = "http://127.0.0.1:4789/event";
@@ -1034,6 +1040,97 @@ fn set_voice_enabled(enabled: bool) {
     }
 }
 
+fn stop_voice_dictation_process() {
+    if let Ok(mut slot) = VOICE_CHILD.lock() {
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[tauri::command]
+fn start_voice_dictation(app: tauri::AppHandle) {
+    let generation = VOICE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    stop_voice_dictation_process();
+
+    let mut command = Command::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            VOICE_DICTATION_SCRIPT,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let emit_error = |message: String| {
+        let _ = app.emit(
+            "voice-dictation",
+            json!({ "kind": "error", "message": message }).to_string(),
+        );
+    };
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            emit_error(format!("Could not start Windows speech recognition: {err}"));
+            return;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        emit_error("Windows speech recognition did not open an output stream.".into());
+        return;
+    };
+    // A stop may land while the process is spawning: only keep the child if this
+    // session is still the current one, otherwise kill it so it cannot linger.
+    let mut pending = Some(child);
+    if let Ok(mut slot) = VOICE_CHILD.lock() {
+        if VOICE_GENERATION.load(Ordering::SeqCst) == generation {
+            *slot = pending.take();
+        }
+    }
+    if let Some(mut orphan) = pending {
+        let _ = orphan.kill();
+        let _ = orphan.wait();
+        return;
+    }
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if VOICE_GENERATION.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            let line = line.trim().trim_start_matches('\u{feff}');
+            if !line.is_empty() {
+                let _ = app_handle.emit("voice-dictation", line.to_string());
+            }
+        }
+        if VOICE_GENERATION.load(Ordering::SeqCst) == generation {
+            let _ = app_handle.emit("voice-dictation", json!({ "kind": "closed" }).to_string());
+        }
+    });
+}
+
+#[tauri::command]
+fn stop_voice_dictation() {
+    VOICE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    stop_voice_dictation_process();
+}
+
 fn voice_shortcut_event(
     enabled: bool,
     held: &AtomicBool,
@@ -1322,11 +1419,19 @@ pub fn run() {
             set_hud_focusable,
             set_hud_bounds,
             set_voice_enabled,
+            start_voice_dictation,
+            stop_voice_dictation,
             send_test_alert,
             watch_outside_click
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                VOICE_GENERATION.fetch_add(1, Ordering::SeqCst);
+                stop_voice_dictation_process();
+            }
+        });
 }
 
 #[cfg(test)]
