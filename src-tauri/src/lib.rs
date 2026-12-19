@@ -32,9 +32,11 @@ static OUTSIDE_WATCH: AtomicBool = AtomicBool::new(false);
 /// Master switch for `POST /event`. Off means agents are acknowledged but the
 /// HUD stays quiet.
 static BRIDGE_ENABLED: AtomicBool = AtomicBool::new(true);
-/// Mirrors the Settings `Push-to-Talk Voice` toggle so the global `Alt+V`
+/// Mirrors the Settings `Voice reply` toggle so the global `Alt+V`
 /// shortcut never steals focus when voice input is turned off.
 static VOICE_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Tracks whether `Alt+V` is currently held down so auto-repeat presses are ignored.
+static VOICE_KEY_HELD: AtomicBool = AtomicBool::new(false);
 static REPLY_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 struct HudAnchor {
@@ -1027,6 +1029,28 @@ fn set_hud_bounds(app: tauri::AppHandle, width: f64, height: f64) {
 #[tauri::command]
 fn set_voice_enabled(enabled: bool) {
     VOICE_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        VOICE_KEY_HELD.store(false, Ordering::Relaxed);
+    }
+}
+
+fn voice_shortcut_event(
+    enabled: bool,
+    held: &AtomicBool,
+    state: ShortcutState,
+) -> Option<&'static str> {
+    match state {
+        ShortcutState::Pressed => {
+            if !enabled || held.swap(true, Ordering::Relaxed) {
+                return None;
+            }
+            Some("hotkey-voice-reply")
+        }
+        ShortcutState::Released => {
+            held.store(false, Ordering::Relaxed);
+            enabled.then_some("hotkey-voice-reply-released")
+        }
+    }
 }
 
 #[tauri::command]
@@ -1210,12 +1234,21 @@ pub fn run() {
                 if let Err(err) =
                     app.global_shortcut()
                         .on_shortcut(accelerator, move |app, _shortcut, event| {
-                            if event.state() != ShortcutState::Pressed {
+                            if event_name == "hotkey-voice-reply" {
+                                let Some(emit_name) = voice_shortcut_event(
+                                    VOICE_ENABLED.load(Ordering::Relaxed),
+                                    &VOICE_KEY_HELD,
+                                    event.state(),
+                                ) else {
+                                    return;
+                                };
+                                if emit_name == "hotkey-voice-reply" {
+                                    focus_hud_for_reply(app, &show_item_hotkey);
+                                }
+                                let _ = app.emit(emit_name, ());
                                 return;
                             }
-                            if event_name == "hotkey-voice-reply"
-                                && !VOICE_ENABLED.load(Ordering::Relaxed)
-                            {
+                            if event.state() != ShortcutState::Pressed {
                                 return;
                             }
                             focus_hud_for_reply(app, &show_item_hotkey);
@@ -1346,6 +1379,36 @@ mod tests {
                 .sum(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn voice_shortcut_deduplicates_repeats_and_emits_release() {
+        let held = AtomicBool::new(false);
+        assert_eq!(
+            voice_shortcut_event(false, &held, ShortcutState::Pressed),
+            None
+        );
+        assert_eq!(
+            voice_shortcut_event(true, &held, ShortcutState::Pressed),
+            Some("hotkey-voice-reply")
+        );
+        assert_eq!(
+            voice_shortcut_event(true, &held, ShortcutState::Pressed),
+            None
+        );
+        assert_eq!(
+            voice_shortcut_event(true, &held, ShortcutState::Released),
+            Some("hotkey-voice-reply-released")
+        );
+        assert_eq!(
+            voice_shortcut_event(true, &held, ShortcutState::Pressed),
+            Some("hotkey-voice-reply")
+        );
+        assert_eq!(
+            voice_shortcut_event(false, &held, ShortcutState::Released),
+            None
+        );
+        assert!(!held.load(Ordering::Relaxed));
     }
 
     #[test]

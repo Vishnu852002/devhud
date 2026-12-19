@@ -752,8 +752,36 @@ body,
   border: 1px solid var(--border-subtle);
 }
 
+.st-seg-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .st-seg-5 {
   grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.st-subrow-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms ease-out;
+}
+
+.st-subrow-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.st-subrow-inner {
+  overflow: hidden;
+}
+
+.st-subrow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .st-seg-btn {

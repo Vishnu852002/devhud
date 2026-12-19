@@ -2,6 +2,8 @@ export type AlertKind = "ci" | "pr" | "agent";
 
 export type AnimationMode = "subtle" | "liquid" | "none";
 
+export type VoiceMode = "hold" | "toggle";
+
 export type HudPhase = "collapsed" | "opening" | "open" | "closing";
 
 export interface HudAlert {
@@ -101,5 +103,14 @@ export function readStoredAnimationMode(): AnimationMode {
     return "liquid";
   } catch {
     return "liquid";
+  }
+}
+
+export function readStoredVoiceMode(): VoiceMode {
+  try {
+    const val = localStorage.getItem("devhud.voiceMode");
+    return val === "toggle" ? "toggle" : "hold";
+  } catch {
+    return "hold";
   }
 }

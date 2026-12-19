@@ -34,12 +34,14 @@ import {
 import {
   AlertKind,
   AnimationMode,
+  VoiceMode,
   HudAlert,
   HudPhase,
   MAX_QUEUE,
   formatElapsed,
   readStoredAnimationMode,
   readStoredBool,
+  readStoredVoiceMode,
 } from "./types";
 import "./App.css";
 
@@ -141,6 +143,7 @@ function App() {
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>(readStoredVoiceMode);
   const [animMode, setAnimMode] = useState<AnimationMode>(
     readStoredAnimationMode
   );
@@ -164,12 +167,16 @@ function App() {
   const interactiveRef = useRef<boolean>(interactive);
   const replyOpenRef = useRef(replyOpen);
   const replyTextRef = useRef(replyText);
+  const voiceOnRef = useRef(voiceOn);
+  const voiceModeRef = useRef(voiceMode);
 
   phaseRef.current = phase;
   animModeRef.current = animMode;
   interactiveRef.current = interactive;
   replyOpenRef.current = replyOpen;
   replyTextRef.current = replyText;
+  voiceOnRef.current = voiceOn;
+  voiceModeRef.current = voiceMode;
 
   const effectiveAnim: AnimationMode =
     animMode === "none" || reducedMotion ? "none" : animMode;
@@ -358,6 +365,8 @@ function App() {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "devhud.voiceOn") {
         setVoiceOn(e.newValue === "true");
+      } else if (e.key === "devhud.voiceMode") {
+        setVoiceMode(e.newValue === "toggle" ? "toggle" : "hold");
       } else if (e.key === "devhud.animationMode") {
         const v = e.newValue;
         setAnimMode(v === "subtle" || v === "none" ? v : "liquid");
@@ -491,13 +500,22 @@ function App() {
       openHud(true);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
-    const toggleVoiceReply = () => {
-      if (!voiceOn) return;
+    const onVoicePressed = () => {
+      if (!voiceOnRef.current) return;
       setReplyOpen(true);
-      setListening((prev) => !prev);
+      if (voiceModeRef.current === "hold") {
+        setListening(true);
+      } else {
+        setListening((prev) => !prev);
+      }
       refreshSessions();
       openHud(true);
       setTimeout(() => inputRef.current?.focus(), 40);
+    };
+    const onVoiceReleased = () => {
+      if (voiceModeRef.current === "hold") {
+        setListening(false);
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -506,24 +524,34 @@ function App() {
         openQuickReply();
       } else if (e.altKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
-        toggleVoiceReply();
+        if (e.repeat) return;
+        onVoicePressed();
       } else if (e.key === "Escape" && panelVisible) {
         closeHud();
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "v" || e.key === "V" || e.key === "Alt") {
+        onVoiceReleased();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
 
     const unlistenQuick = listen("hotkey-quick-reply", openQuickReply);
-    const unlistenVoice = listen("hotkey-voice-reply", toggleVoiceReply);
+    const unlistenVoice = listen("hotkey-voice-reply", onVoicePressed);
+    const unlistenVoiceRelease = listen("hotkey-voice-reply-released", onVoiceReleased);
     const unlistenCollapse = listen("hud-collapse", () => closeHud());
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
       unlistenQuick.then((fn) => fn()).catch(() => {});
       unlistenVoice.then((fn) => fn()).catch(() => {});
+      unlistenVoiceRelease.then((fn) => fn()).catch(() => {});
       unlistenCollapse.then((fn) => fn()).catch(() => {});
     };
-  }, [panelVisible, voiceOn, openHud, closeHud]);
+  }, [panelVisible, openHud, closeHud]);
 
   useEffect(() => {
     if (!listening) return;
@@ -912,7 +940,8 @@ function playChime(actionable: boolean) {
                     type="button"
                     className={`hud-icon-btn ${listening ? "is-recording" : ""}`}
                     onClick={() => setListening((l) => !l)}
-                    title="Toggle voice (Alt+V)"
+                    title={voiceMode === "hold" ? "Hold Alt+V or click to dictate" : "Toggle voice (Alt+V)"}
+                    aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
                   >
                     <Mic size={13} />
                   </button>

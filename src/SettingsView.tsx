@@ -5,10 +5,12 @@ import { check } from "@tauri-apps/plugin-updater";
 import { Copy, Check } from "lucide-react";
 import {
   AnimationMode,
+  VoiceMode,
   HARNESS_ITEMS,
   HarnessStatusItem,
   readStoredBool,
   readStoredAnimationMode,
+  readStoredVoiceMode,
 } from "./types";
 
 type SettingsTab = "general" | "integrations";
@@ -70,6 +72,7 @@ export function SettingsView() {
   const [voiceOn, setVoiceOn] = useState(() =>
     readStoredBool("devhud.voiceOn", false)
   );
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>(readStoredVoiceMode);
   const [quietMode, setQuietMode] = useState(() =>
     readStoredBool("devhud.quietMode", false)
   );
@@ -148,6 +151,15 @@ export function SettingsView() {
     setter(value);
     try {
       localStorage.setItem(key, String(value));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const selectVoiceMode = (mode: VoiceMode) => {
+    setVoiceMode(mode);
+    try {
+      localStorage.setItem("devhud.voiceMode", mode);
     } catch {
       // ignore storage errors
     }
@@ -256,6 +268,33 @@ export function SettingsView() {
                     }
                     label="Voice reply"
                   />
+                </div>
+
+                <div className={`st-subrow-wrap ${voiceOn ? "is-open" : ""}`} aria-hidden={!voiceOn}>
+                  <div className="st-subrow-inner">
+                    <div className="st-subrow">
+                      <div className="st-seg st-seg-2" role="radiogroup" aria-label="Voice hotkey mode">
+                        {(["hold", "toggle"] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            role="radio"
+                            aria-checked={voiceMode === mode}
+                            tabIndex={voiceOn ? 0 : -1}
+                            className={`st-seg-btn ${voiceMode === mode ? "is-active" : ""}`}
+                            onClick={() => selectVoiceMode(mode)}
+                          >
+                            {mode === "hold" ? "Hold" : "Toggle"}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="st-anim-hint">
+                        {voiceMode === "hold"
+                          ? "Hold Alt+V to talk, release to stop."
+                          : "Press Alt+V to start and again to stop."}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="st-row">

@@ -9,7 +9,7 @@ It's a lightweight Windows HUD that stays completely hidden when nothing is happ
 - **Hidden by default:** Zero permanent pills or clutter. The HUD only appears when an alert arrives and animates away when you dismiss the last one.
 - **Approvals vs. Activity:** Actionable requests stay pinned at the top with **Approve / Deny** buttons; normal completions and status updates group cleanly under **Activity**.
 - **Works over fullscreen:** Designed not to steal focus, with reliable outside-click dismissal.
-- **Global hotkeys:** `Alt+G` opens quick reply at any time (even when hidden); `Alt+V` toggles voice dictation.
+- **Global hotkeys:** `Alt+G` opens quick reply at any time (even when hidden); `Alt+V` runs voice dictation (hold-to-talk or toggle mode in Settings).
 - **Quiet mode & sound:** Mute info/activity alerts while still letting approvals through, plus an optional native Windows chime.
 - **Auto-updates:** Signed releases with built-in update checking from **Settings**.
 
