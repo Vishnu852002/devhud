@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { check } from "@tauri-apps/plugin-updater";
-import { Copy, Check } from "lucide-react";
+import { Copy } from "lucide-react";
+import { CheckDrawIcon, IconSwap } from "./Motion";
 import {
   AnimationMode,
   VoiceMode,
@@ -405,7 +406,7 @@ export function SettingsView() {
                   type="button"
                   className={`st-link-btn ${
                     testPing === "sent"
-                      ? "is-ok"
+                      ? "is-ok is-confirming"
                       : testPing === "error"
                       ? "is-err"
                       : ""
@@ -413,6 +414,9 @@ export function SettingsView() {
                   onClick={sendTestAlert}
                   disabled={testPing === "sending"}
                 >
+                  {testPing === "sent" && (
+                    <CheckDrawIcon size={11} />
+                  )}
                   {testPing === "sent"
                     ? "Alert sent"
                     : testPing === "sending"
@@ -466,17 +470,19 @@ export function SettingsView() {
                     <button
                       type="button"
                       className={`st-btn ${
-                        copiedId === activePrompt.id ? "is-ok" : ""
+                        copiedId === activePrompt.id ? "is-ok is-confirming" : ""
                       }`}
                       onClick={() =>
                         copySnippet(activePrompt.id, activePrompt.snippet)
                       }
                     >
-                      {copiedId === activePrompt.id ? (
-                        <Check size={12} />
-                      ) : (
-                        <Copy size={12} />
-                      )}
+                      <IconSwap activeKey={copiedId === activePrompt.id ? "copied" : "copy"}>
+                        {copiedId === activePrompt.id ? (
+                          <CheckDrawIcon size={12} />
+                        ) : (
+                          <Copy size={12} />
+                        )}
+                      </IconSwap>
                       <span>
                         {copiedId === activePrompt.id ? "Copied" : "Copy"}
                       </span>
@@ -530,9 +536,12 @@ export function SettingsView() {
                           onClick={() => connectHarness(tool.id)}
                           disabled={!installed || connected || isConnecting}
                         >
-                          {connected
-                            ? "Connected"
-                            : isConnecting
+                          {connected ? (
+                            <>
+                              <CheckDrawIcon size={12} />
+                              <span>Connected</span>
+                            </>
+                          ) : isConnecting
                             ? "Connecting..."
                             : installed
                             ? "Connect"
