@@ -726,6 +726,18 @@ fn opencode_config_path() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "Could not locate home directory".to_string())
 }
 
+fn show_settings_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn has_connected_harness(statuses: &[HarnessStatus]) -> bool {
+    statuses.iter().any(|status| status.connected)
+}
+
 #[tauri::command]
 fn tray_action(app: tauri::AppHandle, action: String) {
     if let Some(tray_win) = app.get_webview_window("tray") {
@@ -757,10 +769,7 @@ fn tray_action(app: tauri::AppHandle, action: String) {
             }
         }
         "settings" => {
-            if let Some(win) = app.get_webview_window("settings") {
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
+            show_settings_window(&app);
         }
         "quit" => app.exit(0),
         _ => {}
@@ -1230,11 +1239,7 @@ fn normalize_event_payload(body: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("settings") {
-                if win.is_visible().unwrap_or(false) {
-                    let _ = win.set_focus();
-                }
-            }
+            show_settings_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -1243,6 +1248,14 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(Some(monitor)) = window.primary_monitor() {
@@ -1402,6 +1415,10 @@ pub fn run() {
                     }
                 }
             });
+
+            if !has_connected_harness(&check_harness_statuses()) {
+                show_settings_window(app.handle());
+            }
 
             Ok(())
         })
@@ -1788,6 +1805,28 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn has_connected_harness_detects_any_connected_entry() {
+        assert!(!has_connected_harness(&[]));
+        assert!(!has_connected_harness(&[HarnessStatus {
+            id: "claude".to_string(),
+            installed: true,
+            connected: false,
+        }]));
+        assert!(has_connected_harness(&[
+            HarnessStatus {
+                id: "claude".to_string(),
+                installed: true,
+                connected: false,
+            },
+            HarnessStatus {
+                id: "codex".to_string(),
+                installed: true,
+                connected: true,
+            },
+        ]));
     }
 
     #[test]
