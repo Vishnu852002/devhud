@@ -375,7 +375,7 @@ export function SettingsView() {
 
             <div className="st-meta-row">
               <div className="st-version">
-                <span>devhud v0.2.0 · Alt+G quick reply</span>
+                <span>devhud v0.2.1 · Alt+G quick reply</span>
                 <span>
                   made with ❤️ by{" "}
                   <a
